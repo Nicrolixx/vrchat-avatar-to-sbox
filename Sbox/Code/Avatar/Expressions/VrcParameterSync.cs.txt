@@ -1,0 +1,111 @@
+/// <summary>
+/// An avatar's synced parameters as one short text: a bit for a switch, a byte for a whole number, two for a number
+/// between -1 and 1, which is all VRChat sends either. It starts with a number made from the parameters' names, so a text
+/// written for another avatar, or for another version of this one, is not read as if it were for this one.
+/// </summary>
+internal sealed class VrcParameterSync
+{
+	const int MaxParameters = 1024;
+
+	/// <summary>A number that changed arrives in this many seconds: about what there is between two messages.</summary>
+	const float GlideTime = 0.12f;
+
+	readonly VrcAvatarParameters _parameters;
+	readonly List<int> _switches = new();
+	readonly List<int> _wholes = new();
+	readonly List<int> _numbers = new();
+	readonly byte[] _bytes;
+	readonly uint _mark;
+
+	readonly float[] _goals;
+	readonly float[] _speeds;
+	bool _gliding;
+
+	public VrcParameterSync( VrcAvatarParameters parameters )
+	{
+		_parameters = parameters;
+		_mark = 2166136261;
+
+		for ( var i = 0; i < parameters.Definitions.Count && _switches.Count + _wholes.Count + _numbers.Count < MaxParameters; i++ )
+		{
+			var definition = parameters.Definitions[i];
+			if ( !definition.Synced ) continue;
+
+			(definition.Type switch { "Bool" or "Trigger" => _switches, "Int" => _wholes, _ => _numbers }).Add( i );
+			foreach ( var character in $"{definition.Name}|{definition.Type}|" ) _mark = (_mark ^ character) * 16777619;
+		}
+
+		_bytes = new byte[4 + (_switches.Count + 7) / 8 + _wholes.Count + _numbers.Count * 2];
+		_goals = new float[_numbers.Count];
+		_speeds = new float[_numbers.Count];
+	}
+
+	public string Write()
+	{
+		if ( _bytes.Length == 4 ) return "";
+
+		Array.Clear( _bytes, 0, _bytes.Length );
+		for ( var i = 0; i < 4; i++ ) _bytes[i] = (byte)(_mark >> (i * 8));
+
+		var at = 4;
+		for ( var i = 0; i < _switches.Count; i++ )
+		{
+			if ( _parameters.Get( _switches[i] ) != 0f ) _bytes[at + i / 8] |= (byte)(1 << (i % 8));
+		}
+
+		at += (_switches.Count + 7) / 8;
+		foreach ( var index in _wholes ) _bytes[at++] = (byte)_parameters.Get( index ).Clamp( 0f, 255f );
+		foreach ( var index in _numbers )
+		{
+			var number = (ushort)MathF.Round( (_parameters.Get( index ).Clamp( -1f, 1f ) + 1f) * 32767f );
+			_bytes[at++] = (byte)number;
+			_bytes[at++] = (byte)(number >> 8);
+		}
+
+		return Convert.ToBase64String( _bytes );
+	}
+
+	/// <summary>
+	/// Takes the values another player sent. Anything that is not exactly what their game would write is left alone.
+	/// </summary>
+	public void Read( string text, bool atOnce )
+	{
+		if ( string.IsNullOrEmpty( text ) || text.Length != (_bytes.Length + 2) / 3 * 4 ) return;
+
+		byte[] bytes;
+		try { bytes = Convert.FromBase64String( text ); }
+		catch ( FormatException ) { return; }
+
+		if ( bytes.Length != _bytes.Length ) return;
+		for ( var i = 0; i < 4; i++ ) if ( bytes[i] != (byte)(_mark >> (i * 8)) ) return;
+
+		var at = 4;
+		for ( var i = 0; i < _switches.Count; i++ ) _parameters.Set( _switches[i], (bytes[at + i / 8] >> (i % 8)) & 1 );
+
+		at += (_switches.Count + 7) / 8;
+		foreach ( var index in _wholes ) _parameters.Set( index, bytes[at++] );
+		for ( var i = 0; i < _numbers.Count; i++, at += 2 )
+		{
+			_goals[i] = (bytes[at] | (bytes[at + 1] << 8)) / 32767f - 1f;
+			_speeds[i] = MathF.Abs( _goals[i] - _parameters.Get( _numbers[i] ) ) / GlideTime;
+			if ( atOnce ) _parameters.Set( _numbers[i], _goals[i] );
+		}
+
+		_gliding = !atOnce;
+	}
+
+	public void Glide( float delta )
+	{
+		if ( !_gliding ) return;
+
+		_gliding = false;
+		for ( var i = 0; i < _numbers.Count; i++ )
+		{
+			var now = _parameters.Get( _numbers[i] );
+			if ( now == _goals[i] ) continue;
+
+			_parameters.Set( _numbers[i], now.Approach( _goals[i], MathF.Max( _speeds[i], 0.01f ) * delta ) );
+			_gliding = true;
+		}
+	}
+}

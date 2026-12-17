@@ -2,30 +2,65 @@
 
 All notable changes to the VRChat to s&box Avatar Exporter. Versions follow [semantic versioning](https://semver.org).
 
-## Unreleased
+## 0.2.0 - not released yet
 
-The bundle and the command-line upload were run with the test avatar against one avatar server on the same machine.
-The window's Avatar server tab compiles but was not clicked through.
+For people who make avatars and know nothing of s&box: the avatar goes straight into the game, with its menu.
 
-### Exporter (Unity)
+Checked with one real avatar (VRCFury, Poiyomi Toon, 543,000 triangles with its outfits) from the command line, and with
+a made-up one through the window, on Unity 2022.3.22f1 with VRChat SDK 3.10.5.
 
-- **Avatar bundle**: `-avatarBundle <file>` writes the avatar as one binary file (skeleton, materials, geometry, BC7
-  textures, description) that a game builds in memory. Names from the Unity project are replaced by numbers. Format
-  in `Documentation~/bundle-format.md`.
-- **Upload to an avatar server**: a second tab in the export window and `-avatarServer <address>` on the command
-  line. Unity is linked to a player's account with a code typed in the game; the upload token is kept in the editor
-  preferences. See `Documentation~/avatar-server.md`.
+### The window
+
+- **Made anew.** The avatar of the open scene with its picture, what is exported, where it goes, and one button. In
+  English and French, for both of Unity's skins. Also in the hierarchy's menu: right-click > Export avatar to s&box.
+- **Checks before the export**, each with why it matters and a button that shows or fixes it: rig, view point, missing
+  scripts, meshes and materials, approximated shaders, triangles, bones, size, disk, the game. Only what makes an export
+  impossible stops it.
+- **Outfits and toggles**: the avatar's menu as a list. What is unticked is not exported, nor what only it shows.
+- **Texture quality** in three steps, with the size to expect from each.
+- **Cancel** works at each step. A cancelled or failed export leaves nothing in the scene, the project or the Temp folder,
+  and keeps the avatar exported before. So does a load of the editor's code in the middle.
+- **After the export**: size and counts, what is not quite as in VRChat in plain words, material by material, and a
+  button that starts the game. The game's avatar menu opens on the avatar.
+- **The picture** can be turned, taken closer, taken again after the export, or replaced by an image.
+- Choices are remembered for each avatar. Exporting into an s&box project and to an avatar server are under "Advanced".
+
+### The export
+
+- **Toggles, gestures and faces**: the FX layers, the expression parameters and the menu are exported and play in the
+  game. See `Documentation~/expressions.md`. Adult systems are left out, without an option to bring them in.
+- **Export to a game of this machine** (`-avatarGame <folder|auto>`): the bundle and its picture are left in the data
+  folder of an s&box game that takes avatars, found in the Steam libraries. See `Documentation~/game-folder.md`.
+- **Avatar bundle** (`-avatarBundle <file>`): the avatar as one binary file that a game builds in memory. Names from the
+  Unity project are replaced by numbers. See `Documentation~/bundle-format.md`.
+- **Upload to an avatar server** (`-avatarServer <address>`). Unity is linked to a player's account with a code typed in
+  the game. See `Documentation~/avatar-server.md`.
+- **Materials**: much more of Poiyomi Toon, lilToon and Standard is converted.
+- **Constraints, contacts and the rest of PhysBones**: VRChat's and Unity's constraints, contact senders and receivers with
+  the shapes every avatar has, PhysBone stretch, squish, limit rotation curves, permissions and parameters, eye look and
+  eyelid rotations, jaw lip sync and VRCHeadChop.
+- New on the command line: `-avatarCheck`, `-avatarQuality`, `-avatarExclude`, `-avatarNoMenu`, `-avatarShowInGame`,
+  `-avatarPictureAngle`, `-avatarPictureBust`, `-avatarPictureFile`.
+- Tangents are made perpendicular to their normals.
 - Fixed: a texture slot without a texture was written as a colour in the `.vmat`, which s&box compiles to a nearly
   black, nearly transparent pixel. Cutout parts without a main texture vanished and masks read as zero (no specular,
-  rim light or matcap). The exporter now writes a 4×4 PNG of the colour. Export again to get the fix.
-- Tangents are made perpendicular to their normals.
-- **Picture of the avatar**: each export takes a 512×512 picture of the built avatar, arms lowered, for a game's
-  menus. It is written as `thumbnail.png` beside the avatar, or sent to the avatar server after the upload
-  (`PUT /v1/avatars/{id}/thumbnail`, JPEG). "Take a picture of the avatar" in the window, `-avatarNoPicture` on the
-  command line. Checked in batch mode with the test avatar, both ways.
+  rim light or matcap). Export again to get the fix.
+
+### The package
+
+- Can be installed by the VRChat Creator Companion once its listing is online (`Tools~/build_vpm.py`).
+- `Tests~/`: tests that drive the window.
 
 ### s&box runtime
 
+- **Breaking:** `VrcAvatarRig.Update` takes a `VrcAvatarFrame` instead of three booleans.
+- PhysBones are simulated anew, compared with the VRChat SDK in Unity's play mode; hinge and polar limits are no longer
+  held as a cone; hands push, hold and pose them. Constraints and contacts work. The eyes look around.
+- **Toggles, gestures and faces at run time**: `VrcExpressions` plays the exported menu and FX controller for one
+  player. Your game gives it the player through `IVrcWearer` (is it ours, where is its body, two synced values). See
+  `Documentation~/sbox-runtime.md`. The runtime files no longer depend on any particular game: built alone against s&box
+  26.12.15b's assemblies, with only the usual global usings, they compile.
+- Feet stand where the body's feet do, whatever the length of the avatar's legs.
 - **Breaking:** `VrcAvatarRig` now takes a `VrcAvatarBody` instead of a `VrcAvatarDefinition`: use
   `new VrcAvatarRig( VrcAvatarBody.From( definition ), body )`. `SceneModel` became `SceneModels`. Turn on "Update
   the toon shader and avatar code in the project" for one export to get the new files, then adapt your call.

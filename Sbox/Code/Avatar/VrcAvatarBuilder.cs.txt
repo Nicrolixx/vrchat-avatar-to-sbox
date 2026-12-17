@@ -73,35 +73,58 @@ public static class VrcAvatarBuilder
 			{
 				var material = Material.Create( $"vrc_avatar_{number}_{i}", Shader );
 
+				var old = IsOld( bundle.Materials[i] );
+				if ( old ) material.Set( "g_flReplaceCap1", 1f );
+
 				foreach ( var entry in bundle.Materials[i].Entries )
 				{
 					if ( !SafeKey.IsMatch( entry.Key ) ) continue;
+					var name = old ? NewName( entry.Key ) : entry.Key;
 
 					switch ( entry.Kind )
 					{
 						case VrcAvatarBundle.EntryKind.Feature:
-							material.SetFeature( entry.Key, (int)entry.Value.x );
+							material.SetFeature( name, (int)entry.Value.x );
 							break;
 						case VrcAvatarBundle.EntryKind.Float:
-							material.Set( entry.Key, entry.Value.x );
+							material.Set( name, entry.Value.x );
 							break;
 						case VrcAvatarBundle.EntryKind.Int:
-							material.Set( entry.Key, (int)entry.Value.x );
+							material.Set( name, (int)entry.Value.x );
 							break;
 						case VrcAvatarBundle.EntryKind.Bool:
-							material.Set( entry.Key, entry.Value.x != 0f );
+							material.Set( name, entry.Value.x != 0f );
 							break;
 						case VrcAvatarBundle.EntryKind.Vector:
-							material.Set( entry.Key, entry.Value );
+							material.Set( name, entry.Value );
 							break;
 						case VrcAvatarBundle.EntryKind.Texture:
-							material.Set( entry.Key, entry.Texture >= 0 ? textures[entry.Texture] : Plain( entry.Value ) );
+							material.Set( name, entry.Texture >= 0 ? textures[entry.Texture] : Plain( entry.Value ) );
 							break;
 					}
 				}
 
+				// Avatars exported before materials said it: what is blended hides nothing behind it
+				if ( Blends( bundle.Materials[i] ) && !bundle.Materials[i].Entries.Any( x => x.Key == "F_WRITE_DEPTH" ) ) material.SetFeature( "F_WRITE_DEPTH", 0 );
+
+				// The shader's depth passes can't find this one's opacity: it stays out of the depth prepass
+				if ( SkipsPrepass( bundle.Materials[i] ) ) material.SetFeature( "F_SKIP_PREPASS", 1 );
+
 				materials[i] = material;
 				await Breathe();
+			}
+
+			// Materials with an outline have a second version, for the hull that draws it. With one, all of them do: a slot
+			// may change to any
+			var outlines = new Material[materials.Length];
+			if ( bundle.Materials.Any( x => HasFeature( x, "F_OUTLINE" ) ) )
+			{
+				for ( var i = 0; i < outlines.Length; i++ )
+				{
+					outlines[i] = materials[i].CreateCopy( $"vrc_avatar_{number}_{i}_outline" );
+					outlines[i].Set( "g_bOutlinePass", true );
+					outlines[i].SetFeature( "F_RENDER_BACKFACES", 0 );
+				}
 			}
 
 			var morphNames = Enumerable.Range( 0, bundle.MorphCount ).Select( VrcAvatarBundle.MorphName ).ToList();
@@ -118,12 +141,59 @@ public static class VrcAvatarBuilder
 					builder.AddBone( VrcAvatarBundle.BoneName( bone ), bundle.Bind[bone].Position, bundle.Bind[bone].Rotation, null );
 				}
 
+				var own = new Dictionary<(int Renderer, int Slot, bool Outline), Material>();
+				var renderers = new HashSet<int>();
+				var slots = new List<VrcAvatarBody.SlotPlace>();
+
 				foreach ( var p in data.Parts )
 				{
 					var part = bundle.Parts[p];
-					var mesh = new Mesh( materials[part.Material] );
+					var renderer = part.Renderer >= 0 && part.Renderer < info.Renderers.Count ? part.Renderer : -1;
+					var insideOut = HasFeature( bundle.Materials[part.Material], "F_INSIDE_OUT" );
+
+					AddMesh( part, renderer, materials[part.Material], insideOut, false );
+					await Breathe();
+
+					// The outline is the part again, grown by the shader and showing its far side only. The engine draws the
+					// front of triangles, so the hull's are turned over
+					if ( HasFeature( bundle.Materials[part.Material], "F_OUTLINE" ) )
+					{
+						AddMesh( part, renderer, outlines[part.Material], !insideOut, true );
+						await Breathe();
+					}
+				}
+
+				void AddMesh( VrcAvatarBundle.PartData part, int renderer, Material material, bool turned, bool outline )
+				{
+					// A slot whose material changes has one no other slot has: the engine finds it by its material
+					if ( renderer >= 0 && info.Renderers[renderer].OwnMaterials )
+					{
+						if ( !own.TryGetValue( (renderer, part.Slot, outline), out var copy ) )
+						{
+							copy = material.CreateCopy( $"vrc_avatar_{number}_{part.Material}_{renderer}_{part.Slot}{(outline ? "_outline" : "")}" );
+							copy.Attributes.Set( VrcAvatarBody.SlotAttribute, own.Count + 1 );
+							own[(renderer, part.Slot, outline)] = copy;
+							slots.Add( new VrcAvatarBody.SlotPlace( renderer, part.Slot, own.Count, outline ) );
+						}
+
+						material = copy;
+					}
+
+					var indices = part.Indices;
+					if ( turned )
+					{
+						indices = new int[part.Indices.Length];
+						for ( var i = 0; i + 2 < indices.Length; i += 3 )
+						{
+							indices[i] = part.Indices[i];
+							indices[i + 1] = part.Indices[i + 2];
+							indices[i + 2] = part.Indices[i + 1];
+						}
+					}
+
+					var mesh = new Mesh( material );
 					mesh.CreateVertexBuffer<VrcAvatarBundle.Vertex>( part.Vertices.Length, part.Vertices.AsSpan() );
-					mesh.CreateIndexBuffer( part.Indices.Length, part.Indices.AsSpan() );
+					mesh.CreateIndexBuffer( indices.Length, indices.AsSpan() );
 					mesh.Bounds = part.Bounds;
 
 					foreach ( var morph in part.Morphs )
@@ -131,8 +201,15 @@ public static class VrcAvatarBuilder
 						if ( morph.Deltas.Length > 0 ) mesh.AddMorph( VrcAvatarBundle.MorphName( morph.Morph ), morph.Deltas );
 					}
 
-					builder.AddMesh( mesh );
-					await Breathe();
+					if ( renderer >= 0 )
+					{
+						builder.AddMesh( mesh, VrcAvatarBody.GroupName( renderer ), 0 );
+						renderers.Add( renderer );
+					}
+					else
+					{
+						builder.AddMesh( mesh );
+					}
 				}
 
 				var model = builder.Create();
@@ -144,6 +221,8 @@ public static class VrcAvatarBuilder
 					Model = model,
 					Bones = data.Bones,
 					Morphs = morphNames.Select( x => names.IndexOf( x ) ).ToArray(),
+					Renderers = renderers,
+					Slots = slots,
 				} );
 
 				await Breathe();
@@ -158,6 +237,10 @@ public static class VrcAvatarBuilder
 				MorphNames = morphNames,
 				Parts = parts,
 				Textures = owned,
+				Pictures = textures,
+				Materials = materials,
+				Outlines = outlines,
+				MaterialData = bundle.Materials,
 			};
 		}
 		catch
@@ -165,6 +248,93 @@ public static class VrcAvatarBuilder
 			foreach ( var texture in owned ) texture.Dispose();
 			throw;
 		}
+	}
+
+	static bool HasFeature( VrcAvatarBundle.MaterialData material, string feature )
+	{
+		foreach ( var entry in material.Entries )
+		{
+			if ( entry.Kind == VrcAvatarBundle.EntryKind.Feature && entry.Key == feature ) return entry.Value.x != 0f;
+		}
+
+		return false;
+	}
+
+	static readonly Regex OldKey = new( "^(g_[a-z]+)?(Emission|Rim|Matcap2|Matcap)([A-Z][A-Za-z]*)$" );
+
+	/// <summary>
+	/// Whether an avatar was exported when the shader had one emission, one rim and two matcaps. They are layers now, with
+	/// names of their own.
+	/// </summary>
+	static bool IsOld( VrcAvatarBundle.MaterialData material ) =>
+		HasFeature( material, "F_EMISSION" ) || HasFeature( material, "F_RIM" ) || HasFeature( material, "F_MATCAP" ) || HasFeature( material, "F_MATCAP2" );
+
+	static string NewName( string key )
+	{
+		switch ( key )
+		{
+			case "F_EMISSION": return "F_USE_GLOW0";
+			case "F_RIM": return "F_USE_EDGE1";
+			case "F_MATCAP": return "F_USE_CAP1";
+			case "F_MATCAP2": return "F_USE_CAP2";
+		}
+
+		var match = OldKey.Match( key );
+		if ( !match.Success ) return key;
+
+		var layer = match.Groups[2].Value switch { "Emission" => "Glow0", "Rim" => "Edge1", "Matcap2" => "Cap2", _ => "Cap1" };
+		return match.Groups[1].Value + match.Groups[3].Value + layer;
+	}
+
+	static bool Blends( VrcAvatarBundle.MaterialData material ) =>
+		HasFeature( material, "F_TRANSPARENT" ) || HasFeature( material, "F_PREMULTIPLIED" ) || HasFeature( material, "F_ADDITIVE" )
+		|| HasFeature( material, "F_MULTIPLICATIVE" ) || HasFeature( material, "F_MULTIPLICATIVE_TWICE" );
+
+	/// <summary>
+	/// Whether the material's opacity needs what the shader's depth passes don't read: they take the mesh's first texture
+	/// coordinates alone, which is what keeps an alpha-tested avatar cheap. The lit pass tests equal to the prepass's depth,
+	/// so such a material is kept out of the prepass rather than shown with holes. A feature the material has, even off,
+	/// counts: an animation may turn it on.
+	/// </summary>
+	static bool SkipsPrepass( VrcAvatarBundle.MaterialData material )
+	{
+		if ( Has( material, "F_DISSOLVE" ) || OtherCoordinates( Value( material, "g_nColorUv" ) ) ) return true;
+		if ( Has( material, "F_BACK_FACE" ) && Value( material, "g_bBackFaceReplaceAlpha" ) != 0f && OtherCoordinates( Value( material, "g_nBackFaceUv" ) ) ) return true;
+		if ( Has( material, "F_FLIPBOOK" ) && Value( material, "g_nFlipbookOverrideAlpha" ) != 0f ) return true;
+		if ( Has( material, "F_DISCARD_TILES" ) && Value( material, "g_nDiscardUv" ) == 1f ) return true;
+		if ( Has( material, "F_VERTEX_COLORS" ) && Value( material, "g_flVertexAlpha" ) != 0f ) return true;
+
+		for ( var n = 0; n < 4; n++ )
+		{
+			if ( Has( material, $"F_USE_DECAL{n}" ) && Value( material, $"g_nOverrideAlphaDecal{n}" ) != 0f ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>Whether a set of texture coordinates is other than the mesh's first: the second, or one made from the view.</summary>
+	static bool OtherCoordinates( float set ) => set is 1f or 4f or 5f or 6f or 9f or 10f;
+
+	/// <summary>Whether the material has an entry for this key, whatever its value.</summary>
+	static bool Has( VrcAvatarBundle.MaterialData material, string key )
+	{
+		foreach ( var entry in material.Entries )
+		{
+			if ( entry.Key == key ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>The entry's first value, 0 when the material has none.</summary>
+	static float Value( VrcAvatarBundle.MaterialData material, string key )
+	{
+		foreach ( var entry in material.Entries )
+		{
+			if ( entry.Key == key ) return entry.Value.x;
+		}
+
+		return 0f;
 	}
 
 	static byte Byte( float value ) => (byte)(value.Clamp( 0f, 1f ) * 255f + 0.5f);

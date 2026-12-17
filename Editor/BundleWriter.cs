@@ -17,7 +17,7 @@ namespace VRChatToSbox
     /// </summary>
     internal static class BundleWriter
     {
-        public const int Version = 1;
+        public const int Version = 2;
 
         /// <summary>A model built in memory skins a vertex to one of its first 256 bones only.</summary>
         public const int MaxPaletteBones = 256;
@@ -32,12 +32,18 @@ namespace VRChatToSbox
         private sealed class Part
         {
             public int Material;
+            public int Renderer;
+            public int Slot;
+            public bool HasColors;
+            public bool HasUvs2;
             public readonly List<int> Palette = new List<int>();
             public readonly Dictionary<int, int> PaletteIndex = new Dictionary<int, int>();
             public readonly List<Vector3> Positions = new List<Vector3>();
             public readonly List<Vector3> Normals = new List<Vector3>();
             public readonly List<Vector4> Tangents = new List<Vector4>();
             public readonly List<Vector2> Uvs = new List<Vector2>();
+            public readonly List<Vector2> Uvs2 = new List<Vector2>();
+            public readonly List<Color32> Colors = new List<Color32>();
             public readonly List<byte> BoneIndices = new List<byte>();
             public readonly List<byte> BoneWeights = new List<byte>();
             public readonly List<int> Indices = new List<int>();
@@ -66,19 +72,18 @@ namespace VRChatToSbox
                 return null;
             }
 
-            var materialOrder = new List<Material>();
-            var parts = BuildParts( model, materialOrder );
+            var parts = BuildParts( model );
 
             var sections = new List<KeyValuePair<string, byte[]>>
             {
                 new KeyValuePair<string, byte[]>( "INFO", Encoding.UTF8.GetBytes( infoJson ) ),
                 new KeyValuePair<string, byte[]>( "SKEL", Skeleton( model ) ),
-                new KeyValuePair<string, byte[]>( "MATS", Materials( materialOrder.Select( m => materials[m] ).ToList(), textures.Count ) ),
+                new KeyValuePair<string, byte[]>( "MATS", Materials( model.Materials.Select( m => materials[m] ).ToList(), textures.Count ) ),
                 new KeyValuePair<string, byte[]>( "GEOM", Geometry( parts ) ),
                 new KeyValuePair<string, byte[]>( "TEXS", Textures( textures ) ),
             };
 
-            report.Info( $"Bundle: {parts.Count} parts, {parts.Sum( p => p.VertexCount )} vertices, {materialOrder.Count} materials, {textures.Count} textures " +
+            report.Info( $"Bundle: {parts.Count} parts, {parts.Sum( p => p.VertexCount )} vertices, {model.Materials.Count} materials, {textures.Count} textures " +
                 $"({textures.Sum( t => (long)t.Data.Length ) / ( 1024 * 1024 )} MB before compression)." );
 
             return Container( sections );
@@ -93,30 +98,21 @@ namespace VRChatToSbox
             return Math.Max( 1, MorphAtlasRows / ( 2 * morphCount ) ) * MorphAtlasWidth;
         }
 
-        private static List<Part> BuildParts( ModelData model, List<Material> materialOrder )
+        private static List<Part> BuildParts( ModelData model )
         {
             var parts = new List<Part>();
-            var open = new Dictionary<Material, Part>();
 
-            foreach ( var mesh in model.Meshes )
+            for ( var number = 0; number < model.Meshes.Count; number++ )
             {
+                var mesh = model.Meshes[number];
                 var influences = mesh.Influences;
-                var morphIds = mesh.Morphs.Select( m => model.MorphId( m.SourceName ) ).ToArray();
+                var morphIds = mesh.Morphs.Select( m => model.MorphId( m.Key ) ).ToArray();
 
                 foreach ( var subMesh in mesh.SubMeshes )
                 {
-                    if ( !materialOrder.Contains( subMesh.Material ) ) materialOrder.Add( subMesh.Material );
-                    var material = materialOrder.IndexOf( subMesh.Material );
-
-                    // The part this material's last sub mesh went to takes this one too, while its blend shapes still fit
-                    open.TryGetValue( subMesh.Material, out var part );
-                    if ( part != null )
-                    {
-                        var union = new HashSet<int>( part.MorphIds );
-                        union.UnionWith( morphIds );
-                        var used = new HashSet<int>( subMesh.Triangles ).Count;
-                        if ( part.VertexCount + used > VertexBudget( union.Count ) ) part = null;
-                    }
+                    // Each slot of each mesh has parts of its own: it can be hidden and take another material by itself
+                    var material = model.MaterialIndex( subMesh.Material );
+                    Part part = null;
 
                     // Segments: a sub mesh is cut where its part is full, and a vertex has a number in each part it is in
                     var segments = new List<KeyValuePair<Part, Dictionary<int, int>>>();
@@ -156,9 +152,8 @@ namespace VRChatToSbox
                         if ( !fits )
                         {
                             if ( part != null ) part.Closed = true;
-                            part = new Part { Material = material };
+                            part = new Part { Material = material, Renderer = number, Slot = subMesh.Slot, HasColors = mesh.Colors != null, HasUvs2 = mesh.Uvs2 != null };
                             parts.Add( part );
-                            open[subMesh.Material] = part;
                             map = null;
                         }
 
@@ -226,6 +221,8 @@ namespace VRChatToSbox
 
             // Unity counts a texture's rows from the bottom, s&box from the top
             part.Uvs.Add( new Vector2( mesh.Uvs[v].x, 1f - mesh.Uvs[v].y ) );
+            if ( mesh.Uvs2 != null ) part.Uvs2.Add( new Vector2( mesh.Uvs2[v].x, 1f - mesh.Uvs2[v].y ) );
+            if ( mesh.Colors != null ) part.Colors.Add( mesh.Colors[v] );
 
             // Up to four bones, as bytes that add up to 255
             var influences = Math.Min( 4, mesh.Influences );
@@ -355,7 +352,9 @@ namespace VRChatToSbox
                     w.Write( (uint)part.VertexCount );
                     w.Write( (uint)part.Indices.Count );
                     w.Write( (ushort)part.Morphs.Count );
-                    w.Write( (ushort)0 );
+                    w.Write( (ushort)part.Renderer );
+                    w.Write( (ushort)part.Slot );
+                    w.Write( (ushort)( ( part.HasColors ? 1 : 0 ) | ( part.HasUvs2 ? 2 : 0 ) ) );
 
                     foreach ( var bone in part.Palette ) w.Write( (ushort)bone );
                     foreach ( var p in part.Positions ) Write( w, p );
@@ -372,6 +371,20 @@ namespace VRChatToSbox
                     {
                         w.Write( uv.x );
                         w.Write( uv.y );
+                    }
+
+                    foreach ( var uv in part.Uvs2 )
+                    {
+                        w.Write( uv.x );
+                        w.Write( uv.y );
+                    }
+
+                    foreach ( var c in part.Colors )
+                    {
+                        w.Write( c.r );
+                        w.Write( c.g );
+                        w.Write( c.b );
+                        w.Write( c.a );
                     }
 
                     w.Write( part.BoneIndices.ToArray() );

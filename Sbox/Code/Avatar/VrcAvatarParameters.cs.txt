@@ -1,0 +1,119 @@
+/// <summary>A parameter of an avatar's expressions, by the name its maker gave it.</summary>
+public sealed class VrcParameterDefinition
+{
+	public string Name { get; set; }
+
+	/// <summary>Float, Int, Bool or Trigger.</summary>
+	public string Type { get; set; } = "Float";
+
+	public float Default { get; set; }
+
+	/// <summary>The other players get its value. The others are worked out by each game for itself.</summary>
+	public bool Synced { get; set; }
+
+	/// <summary>Kept from one session to the next.</summary>
+	public bool Saved { get; set; }
+}
+
+/// <summary>One entry of an avatar's menu.</summary>
+public sealed class VrcMenuControl
+{
+	public string Name { get; set; }
+
+	/// <summary>Button, Toggle, SubMenu, TwoAxisPuppet, FourAxisPuppet or RadialPuppet.</summary>
+	public string Type { get; set; }
+
+	/// <summary>What it sets, to <see cref="Value"/> while it is on.</summary>
+	public string Parameter { get; set; }
+
+	public float Value { get; set; } = 1f;
+
+	/// <summary>The menu a SubMenu opens, -1 for none.</summary>
+	public int Menu { get; set; } = -1;
+
+	/// <summary>What a puppet's axes set: one for a radial, two or four for the others.</summary>
+	public List<string> Axes { get; set; } = new();
+
+	/// <summary>What is written at the end of each axis, for a puppet.</summary>
+	public List<string> Labels { get; set; } = new();
+
+	/// <summary>Its picture, one of the avatar's textures, -1 for none.</summary>
+	public int Icon { get; set; } = -1;
+}
+
+public sealed class VrcMenuDefinition
+{
+	public List<VrcMenuControl> Controls { get; set; } = new();
+}
+
+/// <summary>
+/// The values of an avatar's parameters, for one player: what the menu, the hands and the body set, and what the avatar's
+/// expressions are played from. A name the avatar does not know is kept out.
+/// </summary>
+public sealed class VrcAvatarParameters
+{
+	readonly Dictionary<string, int> _index = new( StringComparer.Ordinal );
+	readonly float[] _values;
+	readonly bool[] _changed;
+	readonly List<int> _changes = new();
+
+	/// <summary>What changed since the avatar's animator last looked, by number.</summary>
+	internal IReadOnlyList<int> Changed => _changes;
+
+	internal void TakeChanges()
+	{
+		foreach ( var index in _changes ) _changed[index] = false;
+		_changes.Clear();
+	}
+
+	public IReadOnlyList<VrcParameterDefinition> Definitions { get; }
+
+	/// <summary>Counts up each time a value changes.</summary>
+	public int Revision { get; private set; }
+
+	public VrcAvatarParameters( IReadOnlyList<VrcParameterDefinition> definitions )
+	{
+		Definitions = definitions ?? Array.Empty<VrcParameterDefinition>();
+		_values = new float[Definitions.Count];
+		_changed = new bool[Definitions.Count];
+
+		for ( var i = 0; i < _values.Length; i++ )
+		{
+			_values[i] = Definitions[i].Default;
+			if ( !string.IsNullOrEmpty( Definitions[i].Name ) ) _index.TryAdd( Definitions[i].Name, i );
+		}
+	}
+
+	public int IndexOf( string name ) => !string.IsNullOrEmpty( name ) && _index.TryGetValue( name, out var index ) ? index : -1;
+	public bool Has( string name ) => IndexOf( name ) >= 0;
+
+	public float Get( int index ) => index >= 0 && index < _values.Length ? _values[index] : 0f;
+	public float Get( string name ) => Get( IndexOf( name ) );
+
+	public void Set( string name, float value ) => Set( IndexOf( name ), value );
+
+	public void Set( int index, float value )
+	{
+		if ( index < 0 || index >= _values.Length || !float.IsFinite( value ) ) return;
+
+		value = Definitions[index].Type switch
+		{
+			"Bool" or "Trigger" => value != 0f ? 1f : 0f,
+			"Int" => MathF.Round( value ),
+			_ => value,
+		};
+
+		if ( _values[index] == value ) return;
+		_values[index] = value;
+		Revision++;
+
+		if ( _changed[index] ) return;
+		_changed[index] = true;
+		_changes.Add( index );
+	}
+
+	public void Reset()
+	{
+		for ( var i = 0; i < _values.Length; i++ ) Set( i, Definitions[i].Default );
+	}
+}

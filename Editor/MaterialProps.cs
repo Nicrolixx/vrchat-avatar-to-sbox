@@ -127,6 +127,29 @@ namespace VRChatToSbox
             return name;
         }
 
+        /// <summary>
+        /// The name the author knows a property by: a locked material's animated properties may carry the material's suffix.
+        /// </summary>
+        public string Original( string name )
+        {
+            if ( !Locked || string.IsNullOrEmpty( suffix ) || !name.EndsWith( "_" + suffix, StringComparison.Ordinal ) ) return name;
+            return name.Substring( 0, name.Length - suffix.Length - 1 );
+        }
+
+        /// <summary>Whether a colour is an HDR one, which Unity stores in linear light instead of as sRGB values.</summary>
+        public bool IsHdr( string name )
+        {
+            var index = DefaultIndex( name );
+            return index >= 0 && ( defaults.GetPropertyFlags( index ) & UnityEngine.Rendering.ShaderPropertyFlags.HDR ) != 0;
+        }
+
+        /// <summary>The material's theme colour a colour follows (Poiyomi's global themes), or null when it is its own.</summary>
+        public string Theme( string name )
+        {
+            var index = Int( name + "ThemeIndex", 0 );
+            return index >= 1 && index <= 4 ? "_GlobalThemeColor" + ( index - 1 ) : null;
+        }
+
         private int DefaultIndex( string name ) => defaults != null ? defaults.FindPropertyIndex( name ) : -1;
 
         /// <summary>Whether the shader the author chose has the property at all.</summary>

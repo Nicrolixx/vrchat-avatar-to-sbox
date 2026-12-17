@@ -1,0 +1,1101 @@
+using Clip = VrcAnimatorProgram.Clip;
+using Condition = VrcAnimatorProgram.Condition;
+using Layer = VrcAnimatorProgram.Layer;
+using Motion = VrcAnimatorProgram.Motion;
+using State = VrcAnimatorProgram.State;
+using AnimatedTarget = VrcAnimatorProgram.Target;
+using Transition = VrcAnimatorProgram.Transition;
+using Tree = VrcAnimatorProgram.Tree;
+
+/// <summary>
+/// Plays an avatar's animator for one player who wears it, the way Unity does: every layer is in a state or between two,
+/// says what its targets are to be, and each layer is laid over the ones below. What comes out goes into the avatar's
+/// <see cref="VrcAvatarState"/>.
+///
+/// Nothing is worked out twice: a layer that does not move sleeps until one of the parameters it looks at changes, and a
+/// target is only blended again when a layer that writes it has something new to say.
+/// </summary>
+internal sealed class VrcAnimatorPlayer
+{
+	/// <summary>Places a transition can go through before it arrives: state machines that lead to each other end here.</summary>
+	const int MaxHops = 32;
+
+	/// <summary>
+	/// What a layer says: each target is to be A + B times what the layers below made of it, where it says anything.
+	/// </summary>
+	sealed class Pose
+	{
+		public readonly float[] A;
+		public readonly float[] B;
+		public readonly bool[] Has;
+
+		public Pose( Layer layer )
+		{
+			A = new float[layer.Width];
+			B = new float[layer.Targets.Length];
+			Has = new bool[layer.Targets.Length];
+		}
+
+		public void CopyFrom( Pose other )
+		{
+			Array.Copy( other.A, A, A.Length );
+			Array.Copy( other.B, B, B.Length );
+			Array.Copy( other.Has, Has, Has.Length );
+		}
+	}
+
+	sealed class LayerState
+	{
+		public bool Asleep;
+		public bool Woken = true;
+		public bool Stale = true;
+		public double Time;
+
+		// Times in a state are counted in lengths of its motion
+		public int Current = -1;
+		public double At;
+		public double Before;
+		public float Length = 1f;
+
+		/// <summary>How fast that time goes by, for when nobody looks.</summary>
+		public double Rate;
+		public bool Entered;
+
+		/// <summary>It was entered at the last update, from this time on: what comes at its very start has not been looked at.</summary>
+		public bool Fresh;
+		public double FreshFrom;
+
+		public int Next = -1;
+		public double NextAt;
+		public double NextBefore;
+		public double NextBeforeThat;
+		public float NextLength = 1f;
+		public float Progress;
+		public float Fade;
+
+		/// <summary>The transition takes that many lengths of the state it leaves, rather than seconds.</summary>
+		public bool FadeRelative;
+
+		// Which transition it is in, for what may interrupt it: its place among the ones of the state it leaves or of any
+		// state, and -1 when it leaves the state that was being entered before
+		public Transition Taken;
+		public bool ByAny;
+		public int Place;
+
+		/// <summary>The pose it left is a mix of two, caught when the transition between them was interrupted.</summary>
+		public bool FromMix;
+
+		public float Weight;
+		public float WeightGoal;
+		public float WeightSpeed;
+
+		public Pose Out;
+		public Pose From;
+		public Pose To;
+
+		// What an empty state that keeps everything as it was shows. Only such a state needs them
+		public Pose Kept;
+		public Pose NextKept;
+	}
+
+	readonly VrcAnimatorProgram _program;
+	readonly VrcAvatarBody _avatar;
+	readonly VrcAvatarState _state;
+	readonly VrcAvatarParameters _parameters;
+	readonly LayerState[] _layers;
+
+	// The value each target was last given, and which ones have to be worked out again
+	readonly float[] _values;
+	readonly bool[] _known;
+	readonly bool[] _stale;
+
+	/// <summary>An animation holds the target right now, be it at its default.</summary>
+	readonly bool[] _written;
+	readonly List<int> _staleList = new();
+	readonly List<int> _staleNext = new();
+	readonly float[] _sum = new float[4];
+
+	// For the motion that is being worked out: the weights of its trees, what each target got, and all that was given
+	readonly float[] _weights;
+	int _weightsTop;
+	readonly float[] _most;
+	readonly float[] _share;
+	readonly bool[] _met;
+	float _all;
+
+	/// <summary>The weight of the clips only: less than one in all, and how long the state is, is told by what there is.</summary>
+	float _clips;
+
+	readonly List<(int Layer, int State)> _entered = new();
+	readonly int[] _constraintsOff;
+	double _time;
+	bool _holds;
+	bool _holdsKnown;
+
+	/// <summary>The wearer is our own player: what VRChat calls local.</summary>
+	public bool IsLocal { get; set; }
+
+	/// <summary>The layers that were awake at the last update.</summary>
+	public int Awake { get; private set; }
+
+	public VrcAnimatorPlayer( VrcAnimatorProgram program, VrcAvatarBody avatar, VrcAvatarState state, VrcAvatarParameters parameters )
+	{
+		_program = program;
+		_avatar = avatar;
+		_state = state;
+		_parameters = parameters;
+
+		_values = program.Defaults.ToArray();
+		_known = new bool[program.Targets.Length];
+		_stale = new bool[program.Targets.Length];
+		_written = new bool[program.Targets.Length];
+		_weights = new float[program.MaxWeights];
+		_constraintsOff = new int[avatar.Info.Constraints.Count];
+
+		var widest = program.Layers.Max( x => x.Targets.Length );
+		_most = new float[widest];
+		_share = new float[widest];
+		_met = new bool[widest];
+
+		_layers = program.Layers.Select( x => new LayerState { Weight = x.Weight, WeightGoal = x.Weight, Out = new Pose( x ), From = new Pose( x ), To = new Pose( x ) } ).ToArray();
+		for ( var i = 0; i < program.Targets.Length; i++ ) MarkTarget( i );
+	}
+
+	/// <summary>
+	/// Lets the avatar come to rest from how it was exported, at once: what its toggles say is there when it appears.
+	/// </summary>
+	public void Settle()
+	{
+		for ( var i = 0; i < 40; i++ )
+		{
+			Update( i == 0 ? 0f : 0.1f );
+			if ( i > 2 && Awake == 0 && _parameters.Changed.Count == 0 ) break;
+		}
+	}
+
+	public void Update( float delta )
+	{
+		_time += delta;
+
+		foreach ( var parameter in _parameters.Changed )
+		{
+			foreach ( var reader in _program.Readers[parameter] ) _layers[reader].Woken = true;
+		}
+
+		_parameters.TakeChanges();
+
+		Awake = 0;
+		for ( var i = 0; i < _layers.Length; i++ )
+		{
+			var layer = _layers[i];
+			if ( layer.Asleep && !layer.Woken ) continue;
+
+			Awake++;
+			Step( i, layer, delta );
+		}
+
+		Blend();
+		Enter();
+	}
+
+	float Get( int parameter, float fallback = 0f ) => parameter >= 0 ? _parameters.Get( parameter ) : fallback;
+
+	// The layers, one at a time
+
+	void Step( int index, LayerState layer, float elapsed )
+	{
+		var program = _program.Layers[index];
+		if ( layer.Current < 0 )
+		{
+			layer.Time = _time;
+			layer.Current = First( program );
+			if ( layer.Current < 0 )
+			{
+				layer.Asleep = true;
+				layer.Woken = false;
+				return;
+			}
+
+			Begin( index, layer, layer.Current, false );
+			layer.Length = LengthOf( program.States[layer.Current].Motion );
+			layer.Fresh = true;
+		}
+
+		// How long a state is goes with the parameters, as they are now. The time it slept went by at its former pace
+		var slept = _time - layer.Time - elapsed;
+		layer.Time = _time;
+		if ( layer.Asleep && slept > 0.0 ) layer.At += slept * layer.Rate;
+
+		var delta = layer.Entered ? elapsed : 0f;
+		layer.Entered = true;
+		StepWeight( index, layer, (float)Math.Max( slept, 0.0 ) + delta );
+
+		var state = program.States[layer.Current];
+		if ( !layer.FromMix && state.Motion is Tree ) layer.Length = LengthOf( state.Motion );
+
+		// Nothing plays in what is left half way. Unity takes it to be as long as what is entered
+		if ( layer.FromMix ) layer.Length = layer.NextLength;
+		layer.Before = layer.Fresh ? layer.FreshFrom - 1e-6 : layer.At;
+		layer.Fresh = false;
+		if ( !layer.FromMix ) layer.At += delta * SpeedOf( state ) / layer.Length;
+		layer.Asleep = false;
+
+		var changed = false;
+		if ( layer.Next >= 0 )
+		{
+			var next = program.States[layer.Next];
+			if ( next.Motion is Tree ) layer.NextLength = LengthOf( next.Motion );
+			layer.NextBeforeThat = layer.NextBefore;
+			layer.NextBefore = layer.NextAt;
+			layer.NextAt += delta * SpeedOf( next ) / layer.NextLength;
+			layer.Progress += (layer.FadeRelative ? delta * MathF.Abs( SpeedOf( state ) ) / layer.Length : delta) / layer.Fade;
+			layer.Stale = true;
+
+			// What interrupts it is looked at before whether it is over. A state that was just reached is not left at once
+			changed = Interrupt( index, layer, program );
+			if ( !changed && layer.Progress >= 1f )
+			{
+				Arrive( layer );
+				changed = true;
+			}
+		}
+		else
+		{
+			changed = Take( index, layer, program.Any, true, program.Any.Length, false );
+			if ( !changed )
+			{
+				var transitions = program.States[layer.Current].Transitions;
+				changed = Take( index, layer, transitions, false, transitions.Length, false );
+			}
+		}
+
+		// Once more after a clip has come to its end: it stops where it ends
+		state = program.States[layer.Current];
+		var moving = IsMoving( state, layer.At );
+		if ( layer.Woken || layer.Next >= 0 || moving || IsMoving( state, layer.Before ) ) layer.Stale = true;
+		if ( layer.Stale ) Pose_( layer, program );
+
+		layer.Stale = false;
+		layer.Woken = false;
+		layer.Rate = SpeedOf( state ) / layer.Length;
+		layer.Asleep = layer.Next < 0 && !changed && !moving && layer.Weight == layer.WeightGoal && !CanLeave( program, layer );
+	}
+
+	void StepWeight( int index, LayerState layer, float delta )
+	{
+		if ( layer.Weight == layer.WeightGoal ) return;
+
+		layer.Weight = layer.WeightSpeed <= 0f ? layer.WeightGoal : layer.Weight.Approach( layer.WeightGoal, layer.WeightSpeed * delta );
+		foreach ( var target in _program.Layers[index].Targets ) MarkTarget( target );
+	}
+
+	// A state of negative speed goes forward too, through a motion that is turned round. A parameter does turn time back
+	float SpeedOf( State state ) => MathF.Abs( state.Speed ) * Get( state.SpeedParameter, 1f );
+
+	bool IsMoving( State state, double at )
+	{
+		if ( state.Motion is not { Moves: true } motion || state.TimeParameter >= 0 ) return false;
+
+		var speed = SpeedOf( state );
+		return speed != 0f && (motion.Loops || (speed > 0f ? at < 1.0 : at > 0.0));
+	}
+
+	// Whether time alone can still take it to another state, with the parameters as they are
+	bool CanLeave( Layer program, LayerState layer )
+	{
+		foreach ( var transition in program.States[layer.Current].Transitions )
+		{
+			if ( transition.HasExit && (transition.Exit < 1f || layer.At < transition.Exit) && Holds( transition.Conditions ) ) return true;
+		}
+
+		foreach ( var transition in program.Any )
+		{
+			if ( !Holds( transition.Conditions ) ) continue;
+			if ( !transition.NotToSelf || Follow( program, transition.To ) != layer.Current ) return true;
+		}
+
+		return false;
+	}
+
+	bool Holds( Condition[] conditions )
+	{
+		foreach ( var condition in conditions )
+		{
+			var value = Get( condition.Parameter );
+			var holds = condition.Mode switch
+			{
+				1 => value != 0f,
+				2 => value == 0f,
+				3 => value > condition.Value,
+				4 => value < condition.Value,
+				6 => value == condition.Value,
+				7 => value != condition.Value,
+				_ => false,
+			};
+
+			if ( !holds ) return false;
+		}
+
+		return true;
+	}
+
+	// The state an avatar starts in is the one its maker marked: the entry's conditions are for coming back
+	static int First( Layer layer )
+	{
+		var place = layer.Start;
+		for ( var hops = 0; hops < MaxHops && place >= layer.States.Length; hops++ ) place = layer.Nodes[place - layer.States.Length].Default;
+		return place < layer.States.Length ? place : -1;
+	}
+
+	/// <summary>The state a place leads to, -1 for none.</summary>
+	int Follow( Layer layer, int place )
+	{
+		for ( var hops = 0; hops < MaxHops && place >= layer.States.Length; hops++ )
+		{
+			var node = layer.Nodes[place - layer.States.Length];
+			place = node.Default;
+			foreach ( var choice in node.Choices )
+			{
+				if ( !Holds( choice.Conditions ) ) continue;
+				place = choice.To;
+				break;
+			}
+		}
+
+		return place < layer.States.Length ? place : -1;
+	}
+
+	/// <summary>
+	/// Starts the first of the transitions that can go. Only one a frame, as in Unity.
+	/// </summary>
+	/// <param name="count">How many of them to look at: what interrupts a transition can have to come before it.</param>
+	/// <param name="ofNext">They leave the state that is being entered, rather than the one that is being left.</param>
+	bool Take( int index, LayerState layer, Transition[] transitions, bool any, int count, bool ofNext )
+	{
+		var program = _program.Layers[index];
+		for ( var i = 0; i < count; i++ )
+		{
+			var transition = transitions[i];
+			var over = 0f;
+
+			// Unity sees one update late where the state that is being entered is
+			if ( transition.HasExit && !Crossed( transition.Exit, ofNext ? layer.NextBeforeThat : layer.Before, ofNext ? layer.NextBefore : layer.At, out over ) ) continue;
+			if ( !Holds( transition.Conditions ) ) continue;
+
+			var to = Follow( program, transition.To );
+			if ( to < 0 || (any && transition.NotToSelf && layer.Next < 0 && to == layer.Current) ) continue;
+
+			Start( index, layer, transition, to, any, i, ofNext, over );
+			return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Whether a state's time passed a point. Within the length of its motion that comes back with each round, past it
+	/// that comes once.
+	/// </summary>
+	static bool Crossed( float exit, double before, double now, out float over )
+	{
+		over = 0f;
+		if ( exit >= 1f )
+		{
+			over = (float)(now - exit);
+			return before < exit && now >= exit;
+		}
+
+		var round = Math.Floor( now - exit );
+		if ( now < before ) return round < Math.Floor( before - exit );
+
+		over = (float)(now - exit - round);
+		return round >= 0.0 && round > Math.Floor( before - exit );
+	}
+
+	void Start( int index, LayerState layer, Transition transition, int to, bool any, int number, bool ofNext, float over )
+	{
+		var program = _program.Layers[index];
+		foreach ( var condition in transition.Conditions )
+		{
+			if ( condition.Parameter >= 0 && _program.IsTrigger[condition.Parameter] ) _parameters.Set( condition.Parameter, 0f );
+		}
+
+		var length = ofNext ? layer.NextLength : layer.Length;
+		var pace = MathF.Abs( SpeedOf( program.States[ofNext ? layer.Next : layer.Current] ) );
+		var seconds = pace > 0f ? over * length / pace : 0f;
+
+		var leaving = ofNext ? layer.Next : layer.Current;
+
+		// What was shown between two states stays as it is, to be left from there
+		if ( layer.Next >= 0 )
+		{
+			layer.From.CopyFrom( layer.Out );
+			layer.FromMix = true;
+		}
+
+		var state = program.States[to];
+		var toLength = LengthOf( state.Motion );
+		var at = transition.Offset + seconds * SpeedOf( state ) / toLength;
+		layer.Stale = true;
+
+		if ( transition.Duration <= 1e-5f )
+		{
+			Begin( index, layer, to, false );
+			layer.Current = to;
+			layer.Length = toLength;
+			layer.At = at;
+			layer.Before = at;
+			layer.Fresh = true;
+			layer.FreshFrom = at;
+			layer.Next = -1;
+			layer.FromMix = false;
+			return;
+		}
+
+		Begin( index, layer, to, true );
+		layer.Next = to;
+		layer.NextLength = toLength;
+		layer.NextAt = at;
+		layer.NextBefore = at;
+		layer.NextBeforeThat = at;
+		layer.Fade = transition.Duration;
+		layer.FadeRelative = transition.Relative;
+		layer.Progress = ((transition.Relative ? over : seconds) / transition.Duration).Clamp( 0f, 1f );
+		layer.Taken = transition;
+		layer.ByAny = any;
+		layer.Place = ofNext && leaving != layer.Current ? -1 : number;
+		if ( layer.Progress >= 1f ) Arrive( layer );
+	}
+
+	void Arrive( LayerState layer )
+	{
+		layer.Current = layer.Next;
+		layer.At = layer.NextAt;
+		layer.Before = layer.NextBefore;
+		layer.Length = layer.NextLength;
+		layer.Next = -1;
+		layer.FromMix = false;
+		(layer.Kept, layer.NextKept) = (layer.NextKept, layer.Kept);
+		_holdsKnown = false;
+	}
+
+	/// <summary>
+	/// What takes a layer out of a transition before it is over. Once it may be interrupted at all, the transitions of any
+	/// state may, and with them those of the state it leaves or enters. In order, only what comes before its own place.
+	/// </summary>
+	bool Interrupt( int index, LayerState layer, Layer program )
+	{
+		var taken = layer.Taken;
+		if ( !taken.Interruptible ) return false;
+
+		var before = taken.Ordered && layer.Place >= 0 ? layer.Place : int.MaxValue;
+		if ( Take( index, layer, program.Any, true, layer.ByAny ? Math.Min( before, program.Any.Length ) : program.Any.Length, false ) ) return true;
+		if ( layer.ByAny && taken.Ordered ) return false;
+
+		if ( taken.ByDestination && InterruptByNext( index, layer, program ) ) return true;
+		if ( !taken.BySource || (taken.ByDestination && layer.Place < 0) ) return false;
+
+		var from = program.States[layer.Current].Transitions;
+		if ( Take( index, layer, from, false, layer.ByAny ? from.Length : Math.Min( before, from.Length ), false ) ) return true;
+		return taken.DestinationLast && InterruptByNext( index, layer, program );
+	}
+
+	bool InterruptByNext( int index, LayerState layer, Layer program )
+	{
+		var next = program.States[layer.Next].Transitions;
+		return Take( index, layer, next, false, next.Length, true );
+	}
+
+	// A state is entered, from the first moment of the transition to it
+	void Begin( int index, LayerState layer, int to, bool fading )
+	{
+		var state = _program.Layers[index].States[to];
+		_holdsKnown = false;
+
+		if ( state.Holds && state.Motion is null )
+		{
+			var kept = fading ? layer.NextKept ??= new Pose( _program.Layers[index] ) : layer.Kept ??= new Pose( _program.Layers[index] );
+			kept.CopyFrom( layer.Out );
+		}
+
+		if ( state.Drivers.Length > 0 || state.Layers.Length > 0 || state.Eyes != 0 || state.Mouth != 0 ) _entered.Add( (index, to) );
+	}
+
+	/// <summary>
+	/// What VRChat's behaviours on the states that were entered do, once every layer had its turn.
+	/// </summary>
+	void Enter()
+	{
+		foreach ( var (index, to) in _entered )
+		{
+			var state = _program.Layers[index].States[to];
+			if ( state.Eyes != 0 ) _state.EyesAnimated = state.Eyes == 2;
+			if ( state.Mouth != 0 ) _state.MouthAnimated = state.Mouth == 2;
+
+			foreach ( var control in state.Layers )
+			{
+				var other = _layers[control.Layer];
+				other.WeightGoal = control.Weight.Clamp( 0f, 1f );
+				other.WeightSpeed = control.Time > 0.001f ? MathF.Abs( other.WeightGoal - other.Weight ) / control.Time : 0f;
+				other.Woken = true;
+			}
+
+			foreach ( var driver in state.Drivers ) Drive( driver );
+		}
+
+		_entered.Clear();
+	}
+
+	void Drive( VrcAnimatorDriver driver )
+	{
+		if ( driver.Local && !IsLocal ) return;
+
+		// The wearer's game did the same, and its value is on its way
+		if ( !IsLocal && _parameters.Definitions[driver.To].Synced ) return;
+
+		switch ( driver.Kind )
+		{
+			case 0: _parameters.Set( driver.To, driver.Value ); break;
+			case 1: _parameters.Set( driver.To, _parameters.Get( driver.To ) + driver.Value ); break;
+			case 2: _parameters.Set( driver.To, Draw( driver ) ); break;
+
+			case 3:
+				var value = _parameters.Get( driver.From );
+				if ( driver.Range is { Count: 4 } range )
+				{
+					var part = range[0] == range[1] ? 0f : ((value - range[0]) / (range[1] - range[0])).Clamp( 0f, 1f );
+					value = MathX.Lerp( range[2], range[3], part );
+				}
+
+				_parameters.Set( driver.To, value );
+				break;
+		}
+	}
+
+	float Draw( VrcAnimatorDriver driver )
+	{
+		var type = _parameters.Definitions[driver.To].Type;
+		if ( type is "Bool" or "Trigger" ) return Game.Random.Float( 0f, 1f ) < driver.Chance ? 1f : 0f;
+
+		var min = MathF.Min( driver.Min, driver.Max ).Clamp( -1e6f, 1e6f );
+		var max = MathF.Max( driver.Min, driver.Max ).Clamp( -1e6f, 1e6f );
+		if ( type != "Int" ) return Game.Random.Float( min, max );
+
+		var low = (int)MathF.Round( min );
+		var high = (int)MathF.Round( max );
+		var drawn = Game.Random.Int( low, high );
+		if ( driver.NoRepeat && high > low && drawn == (int)_parameters.Get( driver.To ) ) drawn = drawn == high ? low : drawn + 1;
+		return drawn;
+	}
+
+	// What a layer shows
+
+	void Pose_( LayerState layer, Layer program )
+	{
+		var current = program.States[layer.Current];
+		if ( layer.Next < 0 )
+		{
+			layer.Length = Work( program, current, layer.At, layer.Kept, layer.To );
+			Show( layer, program, layer.To, null, 0f, current, null );
+			return;
+		}
+
+		var next = program.States[layer.Next];
+		if ( !layer.FromMix ) layer.Length = Work( program, current, layer.At, layer.Kept, layer.From );
+		layer.NextLength = Work( program, next, layer.NextAt, layer.NextKept, layer.To );
+		Show( layer, program, layer.From, layer.To, layer.Progress, layer.FromMix ? null : current, next );
+	}
+
+	/// <summary>
+	/// The two poses a layer is between, as one. A target only one of them says something about is, in the other, what
+	/// Unity puts there: the default, or what is below when the state writes no defaults.
+	/// </summary>
+	void Show( LayerState layer, Layer program, Pose from, Pose to, float progress, State fromState, State toState )
+	{
+		var shown = layer.Out;
+		for ( var place = 0; place < program.Targets.Length; place++ )
+		{
+			var hasFrom = from.Has[place];
+			var hasTo = to is not null && to.Has[place];
+			var has = hasFrom || hasTo;
+			if ( !has && !shown.Has[place] ) continue;
+
+			var changed = has != shown.Has[place];
+			shown.Has[place] = has;
+
+			ref readonly var target = ref _program.Targets[program.Targets[place]];
+			if ( has )
+			{
+				var part = progress;
+				if ( to is not null )
+				{
+					// The first layer has nothing below it to blend an empty state with
+					if ( program.First && !hasFrom && fromState is { Motion: null } ) part = 1f;
+					if ( program.First && !hasTo && toState.Motion is null ) part = 0f;
+
+					// A material cannot be halfway: with two it changes in the middle, a single one is there at once
+					if ( target.Kind is VrcTargetKind.Slot ) part = hasFrom && hasTo ? progress > 0.5f ? 1f : 0f : hasTo ? 1f : 0f;
+				}
+
+				var fromBelow = hasFrom ? from.B[place] : Missing( program, fromState );
+				var toBelow = hasTo ? to.B[place] : to is null ? 0f : Missing( program, toState );
+				var below = part <= 0f ? fromBelow : part >= 1f ? toBelow : fromBelow + (toBelow - fromBelow) * part;
+				changed |= shown.B[place] != below;
+				shown.B[place] = below;
+
+				var at = program.At[place];
+				for ( var c = 0; c < target.Width; c++ )
+				{
+					var a = hasFrom ? from.A[at + c] : program.Additive || fromBelow > 0f ? 0f : _program.Defaults[target.At + c];
+					var b = hasTo ? to.A[at + c] : program.Additive || toBelow > 0f ? 0f : _program.Defaults[target.At + c];
+					var value = part <= 0f ? a : part >= 1f ? b : a + (b - a) * part;
+					changed |= shown.A[at + c] != value;
+					shown.A[at + c] = value;
+				}
+			}
+
+			if ( changed ) MarkTarget( program.Targets[place] );
+		}
+	}
+
+	// How much of what is below shows where a state says nothing
+	static float Missing( Layer program, State state )
+	{
+		if ( program.Additive ) return 0f;
+		return state is null || state.Holds || state.Motion is null ? 1f : 0f;
+	}
+
+	/// <summary>
+	/// A state's pose at a time, counted in lengths of its motion. Returns that length in seconds.
+	/// </summary>
+	float Work( Layer program, State state, double time, Pose kept, Pose pose )
+	{
+		var count = program.Targets.Length;
+		if ( state.Motion is null )
+		{
+			if ( state.Holds && kept is not null ) pose.CopyFrom( kept );
+			else Array.Clear( pose.Has, 0, count );
+			return 1f;
+		}
+
+		Array.Clear( pose.A, 0, pose.A.Length );
+		Array.Clear( _most, 0, count );
+		Array.Clear( _share, 0, count );
+		Array.Clear( _met, 0, count );
+		_all = 0f;
+		_weightsTop = 0;
+
+		if ( state.TimeParameter >= 0 ) time = Get( state.TimeParameter );
+		var offset = state.Offset + Get( state.OffsetParameter );
+		_clips = 0f;
+		var length = Play( program, state.Motion, 1f, time, offset, state.Speed < 0f, pose );
+		if ( _clips is > 0f and < 1f ) length /= _clips;
+		var isTree = state.Motion is Tree;
+
+		for ( var place = 0; place < count; place++ )
+		{
+			pose.Has[place] = _met[place];
+			pose.B[place] = 0f;
+			if ( !_met[place] || !isTree || program.Additive ) continue;
+
+			ref readonly var target = ref _program.Targets[program.Targets[place]];
+			if ( target.Kind is VrcTargetKind.Slot ) continue;
+
+			// What the motions of a tree that do not have it leave of it
+			var left = MathF.Max( 0f, 1f - (state.Holds ? _all : _share[place]) );
+			if ( state.Holds ) pose.B[place] = MathF.Max( 0f, _all - _share[place] );
+			if ( left <= 0f ) continue;
+			for ( var c = 0; c < target.Width; c++ ) pose.A[program.At[place] + c] += left * _program.Defaults[target.At + c];
+		}
+
+		return length > 0f ? length : 1f;
+	}
+
+	/// <summary>Adds a motion to the pose that is being worked out, and returns how long it is.</summary>
+	float Play( Layer program, Motion motion, float weight, double time, float offset, bool turned, Pose pose )
+	{
+		if ( motion is not Tree tree )
+		{
+			_all += weight;
+			if ( motion is Clip ) _clips += weight;
+			return motion is Clip clip ? PlayClip( program, clip, weight, time, offset, turned, pose ) : 0f;
+		}
+
+		var first = _weightsTop;
+		var children = tree.Motions.Length;
+		_weightsTop += children;
+		Weigh( tree, _weights.AsSpan( first, children ) );
+
+		var length = 0f;
+		for ( var i = 0; i < children; i++ )
+		{
+			var share = _weights[first + i];
+			if ( share <= 0f ) continue;
+
+			var speed = tree.Speeds[i];
+			var part = Play( program, tree.Motions[i], weight * share, time, offset, turned != speed < 0f, pose );
+			if ( speed != 0f ) length += share * part / MathF.Abs( speed );
+		}
+
+		_weightsTop = first;
+		return length;
+	}
+
+	float PlayClip( Layer program, Clip clip, float weight, double time, float offset, bool turned, Pose pose )
+	{
+		var at = 0;
+		foreach ( var target in clip.Fixed )
+		{
+			Add( program, target, weight, clip.Values, at, at, 0f, at, pose );
+			at += _program.Targets[target].Width;
+		}
+
+		if ( clip.Curves.Length == 0 ) return clip.Length;
+
+		// Only a clip that goes round starts elsewhere
+		if ( clip.Loop ) time += offset;
+		time = clip.Loop ? time - Math.Floor( time ) : Math.Clamp( time, 0.0, 1.0 );
+		var seconds = (float)((turned ? 1.0 - time : time) * clip.Length);
+		foreach ( var curve in clip.Curves )
+		{
+			if ( program.PlaceOf[curve.Target] < 0 ) continue;
+
+			ref readonly var target = ref _program.Targets[curve.Target];
+			Find( curve.Times, seconds, out var point, out var part );
+			if ( target.Kind is VrcTargetKind.Slot ) part = 0f;
+			Add( program, curve.Target, weight, curve.Values, point * target.Width, (part > 0f ? point + 1 : point) * target.Width, part, 0, pose );
+		}
+
+		return clip.Length;
+	}
+
+	/// <summary>Adds what is between two values of a list. An additive layer adds how far that is from the one at rest.</summary>
+	void Add( Layer program, int target, float weight, float[] values, int from, int to, float part, int rest, Pose pose )
+	{
+		var place = program.PlaceOf[target];
+		if ( place < 0 ) return;
+
+		var at = program.At[place];
+		ref readonly var info = ref _program.Targets[target];
+		_met[place] = true;
+
+		if ( info.Kind is VrcTargetKind.Slot )
+		{
+			if ( weight <= _most[place] ) return;
+			_most[place] = weight;
+			pose.A[at] = values[from];
+			return;
+		}
+
+		_share[place] += weight;
+		if ( info.Kind is VrcTargetKind.Rotation )
+		{
+			var turn = Turn( values, from );
+			if ( part > 0f ) turn = Mix( turn, Turn( values, to ), part );
+
+			// All on the side of the default: two that are the same turn would cancel each other
+			var side = program.Additive ? Rotation.Identity : Turn( _program.Defaults, info.At );
+			if ( program.Additive ) turn = Turn( values, rest ).Inverse * turn;
+			var sign = Dot( turn, side ) < 0f ? -weight : weight;
+			pose.A[at] += turn.x * sign;
+			pose.A[at + 1] += turn.y * sign;
+			pose.A[at + 2] += turn.z * sign;
+			pose.A[at + 3] += turn.w * sign;
+			return;
+		}
+
+		for ( var c = 0; c < info.Width; c++ )
+		{
+			var value = values[from + c];
+			if ( part > 0f ) value += (values[to + c] - value) * part;
+			if ( program.Additive ) value -= values[rest + c];
+			pose.A[at + c] += value * weight;
+		}
+	}
+
+	static Rotation Turn( float[] from, int at ) => new( from[at], from[at + 1], from[at + 2], from[at + 3] );
+	static float Dot( Rotation a, Rotation b ) => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+
+	static Rotation Mix( Rotation a, Rotation b, float part )
+	{
+		var side = Dot( a, b ) < 0f ? -part : part;
+		var left = 1f - part;
+		return new Rotation( a.x * left + b.x * side, a.y * left + b.y * side, a.z * left + b.z * side, a.w * left + b.w * side ).Normal;
+	}
+
+	/// <summary>The point before a time, and how far the time is from it to the next one.</summary>
+	static void Find( float[] times, float time, out int point, out float part )
+	{
+		part = 0f;
+		point = 0;
+		var last = times.Length - 1;
+		if ( time <= times[0] ) return;
+
+		point = last;
+		if ( time >= times[last] ) return;
+
+		var low = 0;
+		var high = last;
+		while ( high - low > 1 )
+		{
+			var middle = (low + high) / 2;
+			if ( times[middle] <= time ) low = middle;
+			else high = middle;
+		}
+
+		var gap = times[high] - times[low];
+		point = low;
+		part = gap > 0f ? (time - times[low]) / gap : 0f;
+	}
+
+	float LengthOf( Motion motion )
+	{
+		_weightsTop = 0;
+		_clips = 0f;
+		var length = Measure( motion, 1f );
+		if ( _clips is > 0f and < 1f ) length /= _clips;
+		return length > 0f ? length : 1f;
+	}
+
+	float Measure( Motion motion, float weight )
+	{
+		if ( motion is not Tree tree )
+		{
+			if ( motion is not Clip clip ) return 0f;
+
+			_clips += weight;
+			return clip.Length;
+		}
+
+		var first = _weightsTop;
+		_weightsTop += tree.Motions.Length;
+		Weigh( tree, _weights.AsSpan( first, tree.Motions.Length ) );
+
+		var length = 0f;
+		for ( var i = 0; i < tree.Motions.Length; i++ )
+		{
+			if ( _weights[first + i] > 0f && tree.Speeds[i] != 0f ) length += _weights[first + i] * Measure( tree.Motions[i], weight * _weights[first + i] ) / MathF.Abs( tree.Speeds[i] );
+		}
+
+		_weightsTop = first;
+		return length;
+	}
+
+	void Weigh( Tree tree, Span<float> weights )
+	{
+		if ( tree.Kind is VrcAnimatorProgram.TreeKind.Direct )
+		{
+			var all = 0f;
+			for ( var i = 0; i < weights.Length; i++ ) all += weights[i] = MathF.Max( 0f, Get( tree.Parameters[i] ) );
+			if ( tree.Normalized && all > 0f ) for ( var i = 0; i < weights.Length; i++ ) weights[i] /= all;
+			return;
+		}
+
+		VrcBlendTrees.Weigh( tree.Kind, tree.Positions, new Vector2( Get( tree.X ), Get( tree.Y ) ), weights );
+	}
+
+	// The layers on top of each other
+
+	void MarkTarget( int target )
+	{
+		if ( _stale[target] ) return;
+		_stale[target] = true;
+		_staleList.Add( target );
+	}
+
+	// Where no layer says anything, a state that writes no defaults leaves things as they were
+	void FindHolds()
+	{
+		_holdsKnown = true;
+		var holds = _program.Holds;
+		for ( var i = 0; i < _layers.Length && !holds; i++ )
+		{
+			var layer = _layers[i];
+			var states = _program.Layers[i].States;
+			if ( layer.Current >= 0 ) holds = states[layer.Current].Holds || (layer.Next >= 0 && states[layer.Next].Holds);
+		}
+
+		if ( holds == _holds ) return;
+
+		_holds = holds;
+		for ( var i = 0; i < _program.Targets.Length; i++ ) MarkTarget( i );
+	}
+
+	void Blend()
+	{
+		if ( !_holdsKnown ) FindHolds();
+		if ( _staleList.Count == 0 ) return;
+
+		foreach ( var index in _staleList )
+		{
+			_stale[index] = false;
+			BlendTarget( index );
+		}
+
+		_staleList.Clear();
+		foreach ( var index in _staleNext ) MarkTarget( index );
+		_staleNext.Clear();
+	}
+
+	void BlendTarget( int index )
+	{
+		ref readonly var target = ref _program.Targets[index];
+
+		// Always from the default for an additive layer: what it added last time would be added to again
+		var kept = _holds && !target.Added;
+		for ( var c = 0; c < target.Width; c++ ) _sum[c] = kept ? _values[target.At + c] : _program.Defaults[target.At + c];
+
+		var partly = false;
+		var written = false;
+		foreach ( var writer in target.Writers )
+		{
+			var layer = _layers[writer.Layer];
+			if ( !layer.Out.Has[writer.Place] ) continue;
+
+			var program = _program.Layers[writer.Layer];
+			var weight = program.First ? 1f : layer.Weight;
+			if ( weight <= 0f ) continue;
+
+			written = true;
+			partly |= weight < 1f;
+			Lay( target, program, layer.Out, program.At[writer.Place], layer.Out.B[writer.Place], weight );
+		}
+
+		if ( target.Kind is VrcTargetKind.Rotation )
+		{
+			var length = MathF.Sqrt( _sum[0] * _sum[0] + _sum[1] * _sum[1] + _sum[2] * _sum[2] + _sum[3] * _sum[3] );
+			if ( length < 1e-6f ) return;
+			for ( var c = 0; c < 4; c++ ) _sum[c] /= length;
+		}
+
+		var changed = !_known[index] || _written[index] != written;
+		_written[index] = written;
+		var moved = 0f;
+		for ( var c = 0; c < target.Width; c++ )
+		{
+			ref var value = ref _values[target.At + c];
+			if ( value == _sum[c] ) continue;
+
+			moved = MathF.Max( moved, MathF.Abs( value - _sum[c] ) );
+			value = _sum[c];
+			changed = true;
+		}
+
+		if ( !changed ) return;
+		_known[index] = true;
+
+		// A layer of half a weight over what was there last frame comes closer with every frame
+		if ( kept && partly && moved > 1e-5f ) _staleNext.Add( index );
+		Apply( target, written );
+	}
+
+	void Lay( in AnimatedTarget target, Layer program, Pose pose, int at, float below, float weight )
+	{
+		if ( target.Kind is VrcTargetKind.Slot )
+		{
+			if ( below <= 0f && weight > 0.5f ) _sum[0] = pose.A[at];
+			return;
+		}
+
+		if ( target.Kind is VrcTargetKind.Rotation )
+		{
+			if ( program.Additive )
+			{
+				var sum = Turn( _sum, 0 ).Normal * Mix( Rotation.Identity, Turn( pose.A, at ).Normal, weight );
+				(_sum[0], _sum[1], _sum[2], _sum[3]) = (sum.x, sum.y, sum.z, sum.w);
+				return;
+			}
+
+			// The same turn can be written two ways, which would cancel each other
+			if ( _sum[0] * pose.A[at] + _sum[1] * pose.A[at + 1] + _sum[2] * pose.A[at + 2] + _sum[3] * pose.A[at + 3] < 0f )
+			{
+				for ( var c = 0; c < 4; c++ ) _sum[c] = -_sum[c];
+			}
+		}
+
+		for ( var c = 0; c < target.Width; c++ )
+		{
+			if ( program.Additive ) _sum[c] += pose.A[at + c] * weight;
+			else if ( weight >= 1f ) _sum[c] = pose.A[at + c] + below * _sum[c];
+			else _sum[c] += (pose.A[at + c] + below * _sum[c] - _sum[c]) * weight;
+		}
+	}
+
+	/// <summary>Writes a target's new value into the avatar's state.</summary>
+	void Apply( in AnimatedTarget target, bool written )
+	{
+		var value = _values[target.At];
+		var on = MathF.Abs( value ) > 1e-5f;
+		var state = _state;
+
+		switch ( target.Kind )
+		{
+			case VrcTargetKind.Object: state.Objects[target.Index] = on; break;
+			case VrcTargetKind.Renderer: state.RendererEnabled[target.Index] = on; break;
+			case VrcTargetKind.Morph: state.Morphs[target.Index] = value.Clamp( 0f, 1f ); break;
+			case VrcTargetKind.Slot: state.Slots[target.Index][target.Sub] = (int)value; break;
+			case VrcTargetKind.Material: ApplyMaterial( target, value, written ); break;
+			case VrcTargetKind.PhysBone: state.PhysBones[target.Index] = on; break;
+			case VrcTargetKind.Contact: state.Contacts[target.Index] = on; break;
+			case VrcTargetKind.ConstraintWeight: state.ConstraintWeights[target.Index] = value.Clamp( 0f, 1f ); break;
+			case VrcTargetKind.ConstraintFreeze: state.ConstraintFrozen[target.Index] = on; break;
+			case VrcTargetKind.ConstraintSource: state.ConstraintSources[target.Index][target.Sub] = value.Clamp( 0f, 1f ); break;
+			case VrcTargetKind.Parameter: _parameters.Set( target.Index, value ); break;
+
+			case VrcTargetKind.Constraint:
+				// Its component's switch and its own: it works when both are on
+				var bit = 1 << (target.Sub & 1);
+				var off = on ? _constraintsOff[target.Index] & ~bit : _constraintsOff[target.Index] | bit;
+				_constraintsOff[target.Index] = off;
+				state.Constraints[target.Index] = off == 0;
+				break;
+
+			case VrcTargetKind.Position:
+			case VrcTargetKind.Rotation:
+			case VrcTargetKind.Scale:
+				state.Bones ??= new VrcBonePose[_avatar.BoneCount];
+				ref var bone = ref state.Bones[target.Index];
+				if ( target.Kind is VrcTargetKind.Rotation )
+				{
+					bone.HasRotation = true;
+					bone.Rotation = Turn( _values, target.At );
+					break;
+				}
+
+				var vector = new Vector3( value, _values[target.At + 1], _values[target.At + 2] );
+				if ( target.Kind is VrcTargetKind.Position ) (bone.HasPosition, bone.Position) = (true, vector);
+				else (bone.HasScale, bone.Scale) = (true, vector);
+				break;
+		}
+	}
+
+	void ApplyMaterial( in AnimatedTarget target, float value, bool written )
+	{
+		// Left alone, each material has its own value back: Unity's default is only the first one's. An animation that holds
+		// the default writes it to all of them.
+		var still = !written && value == _program.Defaults[target.At];
+		var values = _state.SlotValues[target.Index] ??= new();
+
+		foreach ( var output in target.Outputs )
+		{
+			var key = (output.Material, output.Key);
+			if ( !values.TryGetValue( key, out var whole ) )
+			{
+				if ( still ) continue;
+				whole = output.Exported;
+			}
+
+			var number = value * output.Scale + output.Offset;
+			switch ( output.Component )
+			{
+				case 0: whole.x = still ? output.Exported.x : number; break;
+				case 1: whole.y = still ? output.Exported.y : number; break;
+				case 2: whole.z = still ? output.Exported.z : number; break;
+				case 3: whole.w = still ? output.Exported.w : number; break;
+				default: whole = still ? output.Exported : new Vector4( number, number, number, number ); break;
+			}
+
+			values[key] = whole;
+		}
+	}
+}

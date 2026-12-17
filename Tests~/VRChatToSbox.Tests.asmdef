@@ -1,0 +1,6 @@
+{
+    "name": "VRChatToSbox.Tests",
+    "references": [ "VRChatToSbox.Editor" ],
+    "includePlatforms": [ "Editor" ],
+    "autoReferenced": false
+}

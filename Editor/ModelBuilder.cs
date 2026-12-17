@@ -19,6 +19,10 @@ namespace VRChatToSbox
     {
         public string Name;
         public string SourceName;
+
+        /// <summary>What <see cref="ModelData.MorphId"/> knows it by.</summary>
+        public string Key;
+
         public int[] Indices;
         public Vector3[] Positions;
         public Vector3[] Normals;
@@ -27,6 +31,10 @@ namespace VRChatToSbox
     internal sealed class SubMeshData
     {
         public Material Material;
+
+        /// <summary>The renderer's material slot.</summary>
+        public int Slot;
+
         public int[] Triangles;
     }
 
@@ -42,6 +50,12 @@ namespace VRChatToSbox
         public Vector4[] Tangents;
 
         public Vector2[] Uvs;
+
+        /// <summary>The second texture coordinates, null when the mesh has none.</summary>
+        public Vector2[] Uvs2;
+
+        /// <summary>The vertex colours as Unity stores them, null when the mesh has none.</summary>
+        public Color32[] Colors;
 
         /// <summary>How many bones weigh on a vertex at most: the stride of the two arrays below.</summary>
         public int Influences;
@@ -64,15 +78,25 @@ namespace VRChatToSbox
         public readonly Dictionary<Transform, int> BoneIndex = new Dictionary<Transform, int>();
         public readonly List<MeshData> Meshes = new List<MeshData>();
 
-        /// <summary>The model's name of every blend shape, by the name it has in Unity.</summary>
+        /// <summary>The materials of the meshes' slots, then the ones that may be swapped in: a material's place is its number.</summary>
+        public readonly List<Material> Materials = new List<Material>();
+
+        /// <summary>The objects that can be switched on and off.</summary>
+        public ObjectTable Objects;
+
+        /// <summary>The model's name of every blend shape, by its key (<see cref="MorphKey"/>).</summary>
         public readonly Dictionary<string, string> MorphNames = new Dictionary<string, string>();
 
-        /// <summary>The blend shapes' names in Unity, in the order they were met: a blend shape's place here is its number.</summary>
+        /// <summary>The blend shapes' keys, in the order they were met: a blend shape's place here is its number.</summary>
         public readonly List<string> MorphSources = new List<string>();
+
+        /// <summary>The weight each blend shape starts at, 1 for full. Always 0 where the weights are baked into the mesh.</summary>
+        public readonly List<float> MorphDefaults = new List<float>();
 
         /// <summary>
         /// Name the bones and the blend shapes by their numbers (b12, m3) instead of the names they have in Unity: for an
-        /// avatar bundle, which carries no name.
+        /// avatar bundle, which carries no name. Each mesh's blend shapes are then its own, as they are in Unity; in a model
+        /// file the ones of the same name are one morph.
         /// </summary>
         public bool Anonymous;
 
@@ -85,10 +109,35 @@ namespace VRChatToSbox
             return Anonymous ? "b" + index.ToString( System.Globalization.CultureInfo.InvariantCulture ) : Bones[index].Name;
         }
 
-        /// <summary>The number of a blend shape, by the name it has in Unity, or -1.</summary>
-        public int MorphId( string sourceName )
+        public string MorphKey( Renderer renderer, string sourceName ) => Anonymous ? AvatarUse.ShapeKey( renderer, sourceName ) : sourceName;
+
+        private readonly Dictionary<string, int> morphIds = new Dictionary<string, int>();
+
+        /// <summary>The number of a blend shape by its key, or -1.</summary>
+        public int MorphId( string key ) => key != null && morphIds.TryGetValue( key, out var id ) ? id : -1;
+
+        /// <summary>The number of a mesh's blend shape, by the name it has in Unity, or -1.</summary>
+        public int MorphId( Renderer renderer, string sourceName ) => renderer != null && sourceName != null ? MorphId( MorphKey( renderer, sourceName ) ) : -1;
+
+        public void AddMorph( string key, string name, float weight )
         {
-            return sourceName != null ? MorphSources.IndexOf( sourceName ) : -1;
+            morphIds[key] = MorphSources.Count;
+            MorphNames[key] = name;
+            MorphSources.Add( key );
+            MorphDefaults.Add( weight );
+        }
+
+        /// <summary>The number of a renderer's mesh, or -1 when it is not exported.</summary>
+        public int MeshIndex( Renderer renderer ) => Meshes.FindIndex( m => m.Source == renderer );
+
+        /// <summary>A material's number. One that was not met yet is added.</summary>
+        public int MaterialIndex( Material material )
+        {
+            if ( material == null ) return -1;
+            var index = Materials.IndexOf( material );
+            if ( index >= 0 ) return index;
+            Materials.Add( material );
+            return Materials.Count - 1;
         }
 
         /// <summary>The nearest exported bone at or above a transform.</summary>
@@ -112,10 +161,16 @@ namespace VRChatToSbox
             return null;
         }
 
-        public string MorphName( string sourceName )
+        /// <summary>The model's name of a mesh's blend shape, by the name it has in Unity. Null when it is not exported.</summary>
+        public string MorphName( Renderer renderer, string sourceName )
         {
-            if ( sourceName == null || !MorphNames.TryGetValue( sourceName, out var name ) ) return null;
-            return Anonymous ? "m" + MorphId( sourceName ).ToString( System.Globalization.CultureInfo.InvariantCulture ) : name;
+            return renderer != null && sourceName != null ? MorphName( MorphKey( renderer, sourceName ) ) : null;
+        }
+
+        public string MorphName( string key )
+        {
+            if ( key == null || !MorphNames.TryGetValue( key, out var name ) ) return null;
+            return Anonymous ? "m" + MorphId( key ).ToString( System.Globalization.CultureInfo.InvariantCulture ) : name;
         }
 
         /// <summary>Every blend shape's name in the model, in the order of their numbers.</summary>
@@ -132,16 +187,21 @@ namespace VRChatToSbox
     internal static class ModelBuilder
     {
         /// <param name="extraBones">Transforms to keep as bones although no vertex is weighted to them.</param>
-        public static ModelData Build( GameObject avatar, IEnumerable<Transform> extraBones, ExportSettings settings, ExportReport report )
+        /// <param name="use">What may change at run time. Null exports the avatar as it is now.</param>
+        /// <param name="anonymous">For an avatar bundle: <see cref="ModelData.Anonymous"/>.</param>
+        public static ModelData Build( GameObject avatar, IEnumerable<Transform> extraBones, AvatarUse use, bool anonymous, ExportSettings settings, ExportReport report )
         {
+            use = use ?? new AvatarUse();
+            extraBones = extraBones.Concat( use.Bones );
             var root = avatar.transform;
             var model = new ModelData
             {
+                Anonymous = anonymous,
                 ToAvatar = Matrix4x4.TRS( root.position, root.rotation, Vector3.one ).inverse,
                 ToAvatarRotation = Quaternion.Inverse( root.rotation ),
             };
 
-            var renderers = CollectRenderers( avatar, report );
+            var renderers = CollectRenderers( avatar, use, report );
             var required = new HashSet<Transform>();
             foreach ( var renderer in renderers ) CollectBones( renderer, required );
             foreach ( var bone in extraBones )
@@ -163,12 +223,15 @@ namespace VRChatToSbox
 
             foreach ( var renderer in renderers )
             {
-                var mesh = BuildMesh( renderer, model, morphNames, settings, report );
+                var mesh = BuildMesh( renderer, model, morphNames, use, settings, report );
                 if ( mesh == null ) continue;
                 mesh.Name = names.Unique( renderer.name, "mesh" );
                 model.Meshes.Add( mesh );
+                foreach ( var subMesh in mesh.SubMeshes ) model.MaterialIndex( subMesh.Material );
             }
 
+            foreach ( var material in use.ExtraMaterials ) model.MaterialIndex( material );
+            model.Objects = new ObjectTable( root, use, model.Meshes.Select( m => m.Source.transform ) );
             return model;
         }
 
@@ -179,13 +242,13 @@ namespace VRChatToSbox
             return filter != null ? filter.sharedMesh : null;
         }
 
-        private static List<Renderer> CollectRenderers( GameObject avatar, ExportReport report )
+        private static List<Renderer> CollectRenderers( GameObject avatar, AvatarUse use, ExportReport report )
         {
             var renderers = new List<Renderer>();
             foreach ( var renderer in avatar.GetComponentsInChildren<Renderer>( true ) )
             {
                 if ( !( renderer is SkinnedMeshRenderer ) && !( renderer is MeshRenderer ) ) continue;
-                if ( !renderer.enabled || !renderer.gameObject.activeInHierarchy ) continue;
+                if ( ( !renderer.enabled || !renderer.gameObject.activeInHierarchy ) && !use.Renderers.Contains( renderer ) ) continue;
                 if ( IsEditorOnly( renderer.transform, avatar.transform ) ) continue;
 
                 var mesh = SharedMesh( renderer );
@@ -277,7 +340,7 @@ namespace VRChatToSbox
             }
         }
 
-        private static MeshData BuildMesh( Renderer renderer, ModelData model, NameTable morphNames, ExportSettings settings, ExportReport report )
+        private static MeshData BuildMesh( Renderer renderer, ModelData model, NameTable morphNames, AvatarUse use, ExportSettings settings, ExportReport report )
         {
             var mesh = SharedMesh( renderer );
             var count = mesh.vertexCount;
@@ -315,6 +378,9 @@ namespace VRChatToSbox
                 {
                     var weight = skinnedRenderer.GetBlendShapeWeight( shape );
                     if ( Mathf.Abs( weight ) < 0.01f ) continue;
+
+                    // A weight that changes at run time starts from the shape without it
+                    if ( settings.ExportBlendShapes && model.Anonymous && use.HasShape( renderer, mesh.GetBlendShapeName( shape ) ) ) continue;
                     var frame = mesh.GetBlendShapeFrameCount( shape ) - 1;
                     var frameWeight = mesh.GetBlendShapeFrameWeight( shape, frame );
                     if ( Mathf.Abs( frameWeight ) < 0.0001f ) continue;
@@ -416,6 +482,8 @@ namespace VRChatToSbox
                 Normals = new Vector3[count],
                 Tangents = new Vector4[count],
                 Uvs = uvs,
+                Uvs2 = mesh.uv2.Length == count ? mesh.uv2 : null,
+                Colors = mesh.colors32.Length == count ? mesh.colors32 : null,
                 Influences = influences,
                 BoneIndices = new int[count * influences],
                 BoneWeights = new float[count * influences],
@@ -464,7 +532,7 @@ namespace VRChatToSbox
                     triangles[t + 2] = swap;
                 }
 
-                if ( triangles.Length >= 3 ) data.SubMeshes.Add( new SubMeshData { Material = material, Triangles = triangles } );
+                if ( triangles.Length >= 3 ) data.SubMeshes.Add( new SubMeshData { Material = material, Slot = s, Triangles = triangles } );
             }
 
             if ( data.SubMeshes.Count == 0 ) return null;
@@ -477,6 +545,7 @@ namespace VRChatToSbox
                 {
                     var sourceName = mesh.GetBlendShapeName( shape );
                     if ( settings.BlendShapeFilter != null && !settings.BlendShapeFilter.Contains( sourceName ) ) continue;
+                    if ( model.Anonymous && !use.HasShape( renderer, sourceName ) ) continue;
 
                     var frame = mesh.GetBlendShapeFrameCount( shape ) - 1;
                     mesh.GetBlendShapeFrameVertices( shape, frame, deltaPositions, deltaNormals, null );
@@ -489,17 +558,19 @@ namespace VRChatToSbox
 
                     if ( indices.Count == 0 ) continue;
 
-                    if ( !model.MorphNames.TryGetValue( sourceName, out var name ) )
+                    var key = model.MorphKey( renderer, sourceName );
+                    if ( !model.MorphNames.TryGetValue( key, out var name ) )
                     {
                         name = morphNames.Unique( MorphName( sourceName ), "morph" );
-                        model.MorphNames[sourceName] = name;
-                        model.MorphSources.Add( sourceName );
+                        var full = mesh.GetBlendShapeFrameWeight( shape, frame );
+                        model.AddMorph( key, name, model.Anonymous && Mathf.Abs( full ) > 0.0001f ? skinnedRenderer.GetBlendShapeWeight( shape ) / full : 0f );
                     }
 
                     var morph = new MorphData
                     {
                         Name = name,
                         SourceName = sourceName,
+                        Key = key,
                         Indices = indices.ToArray(),
                         Positions = new Vector3[indices.Count],
                         Normals = new Vector3[indices.Count],

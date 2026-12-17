@@ -1,0 +1,110 @@
+/// <summary>
+/// Unity's numbers in the game's axes.
+///
+/// An exported bone keeps the axes it has in Unity, seen from the other hand: a vector in a bone's space is (-x, -z, y)
+/// of Unity's. What lies in no bone but in the avatar or the world is turned a quarter more, so that Unity's forward is
+/// the game's.
+/// </summary>
+public static class VrcUnitySpace
+{
+	/// <summary>The quarter turn between a space whose axes are a bone's and the model's.</summary>
+	public static readonly Rotation ToModel = new( 0f, 0f, 0.70710678f, 0.70710678f );
+
+	public static Vector3 Vector( Vector3 unity ) => new( -unity.x, -unity.z, unity.y );
+	public static Vector3 VectorBack( Vector3 local ) => new( -local.x, local.z, -local.y );
+
+	public static Rotation Turn( Rotation unity ) => new( unity.x, unity.z, -unity.y, unity.w );
+	public static Rotation TurnBack( Rotation local ) => new( local.x, -local.z, local.y, local.w );
+
+	/// <summary>A bone's scale along Unity's x, y and z is along its own x, z and y. The other way round too.</summary>
+	public static Vector3 Scale( Vector3 scale ) => new( scale.x, scale.z, scale.y );
+
+	static Rotation About( float x, float y, float z, float degrees )
+	{
+		var half = degrees * (MathF.PI / 360f);
+		var sin = MathF.Sin( half );
+		return new Rotation( x * sin, y * sin, z * sin, MathF.Cos( half ) );
+	}
+
+	/// <summary>Unity's Euler angles: about z, then x, then y.</summary>
+	public static Rotation FromEuler( Vector3 degrees )
+	{
+		return Turn( About( 0f, 1f, 0f, degrees.y ) * About( 1f, 0f, 0f, degrees.x ) * About( 0f, 0f, 1f, degrees.z ) );
+	}
+
+	/// <summary>A PhysBone's limit rotation turns in another order: about x, then y, then z.</summary>
+	public static Rotation FromLimit( Vector3 degrees )
+	{
+		return Turn( About( 0f, 0f, 1f, degrees.z ) * About( 0f, 1f, 0f, degrees.y ) * About( 1f, 0f, 0f, degrees.x ) );
+	}
+
+	/// <summary>The Euler angles Unity would show for a turn in a bone's space, in degrees.</summary>
+	public static Vector3 ToEuler( Rotation local )
+	{
+		var q = TurnBack( local );
+		var sin = 2f * (q.w * q.x - q.y * q.z);
+		const float degrees = 180f / MathF.PI;
+
+		if ( MathF.Abs( sin ) > 0.99999f )
+		{
+			// Straight up or down: turning about y and about z is the same thing
+			return new Vector3( MathF.CopySign( 90f, sin ), 2f * MathF.Atan2( q.y, q.w ) * degrees, 0f );
+		}
+
+		return new Vector3(
+			MathF.Asin( sin ) * degrees,
+			MathF.Atan2( 2f * (q.x * q.z + q.w * q.y), 1f - 2f * (q.x * q.x + q.y * q.y) ) * degrees,
+			MathF.Atan2( 2f * (q.x * q.y + q.w * q.z), 1f - 2f * (q.x * q.x + q.z * q.z) ) * degrees );
+	}
+
+	/// <summary>The shortest turn from one direction to another, both of length 1.</summary>
+	public static Rotation Between( Vector3 from, Vector3 to )
+	{
+		var w = 1f + Vector3.Dot( from, to );
+		if ( w < 0.00001f )
+		{
+			// The opposite way: half a turn about anything square to it
+			var side = MathF.Abs( from.x ) < 0.9f ? Vector3.Cross( from, new Vector3( 1f, 0f, 0f ) ) : Vector3.Cross( from, new Vector3( 0f, 1f, 0f ) );
+			side = side.Normal;
+			return new Rotation( side.x, side.y, side.z, 0f );
+		}
+
+		var axis = Vector3.Cross( from, to );
+		var length = 1f / MathF.Sqrt( axis.x * axis.x + axis.y * axis.y + axis.z * axis.z + w * w );
+		return new Rotation( axis.x * length, axis.y * length, axis.z * length, w * length );
+	}
+
+	/// <summary>Part of the way between two turns, the short way round.</summary>
+	public static Rotation Blend( Rotation a, Rotation b, float t )
+	{
+		if ( Dot( a, b ) < 0f ) b = new Rotation( -b.x, -b.y, -b.z, -b.w );
+		return Normal( new Rotation( a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t ) );
+	}
+
+	public static float Dot( Rotation a, Rotation b ) => a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+
+	public static Rotation Normal( Rotation q )
+	{
+		var length = MathF.Sqrt( Dot( q, q ) );
+		if ( !(length > 0.000001f) || !float.IsFinite( length ) ) return Rotation.Identity;
+
+		length = 1f / length;
+		return new Rotation( q.x * length, q.y * length, q.z * length, q.w * length );
+	}
+
+	public static bool IsFinite( Vector3 v ) => float.IsFinite( v.x ) && float.IsFinite( v.y ) && float.IsFinite( v.z );
+	public static bool IsFinite( Rotation q ) => float.IsFinite( q.x ) && float.IsFinite( q.y ) && float.IsFinite( q.z ) && float.IsFinite( q.w );
+
+	/// <summary>A number of an avatar's file, within what it can sensibly be. One that is no number is the fallback.</summary>
+	public static float Safe( float value, float least, float most, float fallback = 0f )
+	{
+		return float.IsFinite( value ) ? value.Clamp( least, most ) : fallback;
+	}
+
+	public static Vector3 Safe( Vector3 value, float most, Vector3 fallback = default )
+	{
+		return IsFinite( value ) ? new Vector3( value.x.Clamp( -most, most ), value.y.Clamp( -most, most ), value.z.Clamp( -most, most ) ) : fallback;
+	}
+
+	public static Rotation Safe( Rotation value ) => IsFinite( value ) ? Normal( value ) : Rotation.Identity;
+}

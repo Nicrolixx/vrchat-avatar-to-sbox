@@ -29,24 +29,29 @@ namespace VRChatToSbox
 
         public static bool HasVrcSdk => Reflect.FindType( "VRC.SDKBase.Editor.BuildPipeline.VRCBuildPipelineCallbacks" ) != null;
 
-        /// <summary>Which build tools an export would run, for the window.</summary>
-        public static string Describe()
+        /// <summary>The build tools an export would run, by name. Empty when none is installed or they are off.</summary>
+        public static string ToolNames( ExportSettings settings )
         {
-            if ( HasVrcFury && HasVrcSdk ) return "VRCFury" + ( HasNdmf ? ", NDMF plugins" : "" ) + " and the VRChat build hooks";
-            if ( HasNdmf ) return "NDMF plugins";
-            return "none installed";
+            if ( !settings.RunBuildTools ) return "";
+            if ( HasVrcFury && HasVrcSdk ) return HasNdmf ? "VRCFury, NDMF, VRChat SDK" : "VRCFury, VRChat SDK";
+            return HasNdmf ? "NDMF" : "";
         }
 
-        /// <summary>A copy of the avatar next to it, built like an upload would build it.</summary>
-        public static GameObject Prepare( GameObject avatar, ExportSettings settings, ExportReport report )
+        /// <summary>A copy of the avatar next to it.</summary>
+        public static GameObject Copy( GameObject avatar )
         {
             var copy = UnityEngine.Object.Instantiate( avatar, avatar.transform.parent );
             // The build tools recognise a copy made for a build by this suffix
             copy.name = avatar.name + "(Clone)";
             copy.SetActive( true );
             copy.transform.SetPositionAndRotation( avatar.transform.position, avatar.transform.rotation );
+            return copy;
+        }
 
-            if ( !settings.RunBuildTools ) return copy;
+        /// <summary>Builds the copy like an upload would. False when nothing is left to export.</summary>
+        public static bool Build( GameObject copy, ExportSettings settings, ExportReport report )
+        {
+            if ( !settings.RunBuildTools ) return true;
 
             if ( !settings.RunOptimizers ) RemoveOptimizers( copy, report );
 
@@ -87,8 +92,9 @@ namespace VRChatToSbox
             }
 
             // A build tool may have replaced the copy's root
-            if ( copy == null ) report.Error( "The build tools destroyed the copy of the avatar." );
-            return copy;
+            if ( copy != null ) return true;
+            report.Fail( "problem.build_tools" );
+            return false;
         }
 
         private static void RemoveOptimizers( GameObject copy, ExportReport report )

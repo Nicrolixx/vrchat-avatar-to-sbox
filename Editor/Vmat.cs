@@ -77,9 +77,10 @@ namespace VRChatToSbox
 
         private static string F( float value ) => value.ToString( "0.######", CultureInfo.InvariantCulture );
 
-        public void Feature( string name, bool on = true )
+        /// <param name="always">Writes the feature even when it is off, for one that can be turned on later.</param>
+        public void Feature( string name, bool on = true, bool always = false )
         {
-            if ( on ) Set( name, "1", EntryKind.Feature, new Vector4( 1f, 0f, 0f, 0f ) );
+            if ( on || always ) Set( name, on ? "1" : "0", EntryKind.Feature, new Vector4( on ? 1f : 0f, 0f, 0f, 0f ) );
         }
 
         public void Float( string key, float value ) => Set( key, "\"" + F( value ) + "\"", EntryKind.Float, new Vector4( value, 0f, 0f, 0f ) );
@@ -92,6 +93,8 @@ namespace VRChatToSbox
         public void Color( string key, Color color ) => Set( key, "\"[" + F( color.r ) + " " + F( color.g ) + " " + F( color.b ) + " 0]\"", EntryKind.Vector, new Vector4( color.r, color.g, color.b, 0f ) );
 
         public void Vector2( string key, Vector2 value ) => Set( key, "\"[" + F( value.x ) + " " + F( value.y ) + " 0 0]\"", EntryKind.Vector, new Vector4( value.x, value.y, 0f, 0f ) );
+
+        public void Vector4( string key, Vector4 value ) => Set( key, "\"[" + F( value.x ) + " " + F( value.y ) + " " + F( value.z ) + " " + F( value.w ) + "]\"", EntryKind.Vector, value );
 
         /// <summary>
         /// Gives the path of an image of one colour (<see cref="TextureExporter.Plain"/>), or null to leave the colour to

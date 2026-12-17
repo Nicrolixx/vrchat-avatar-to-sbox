@@ -1,0 +1,486 @@
+/// <summary>
+/// One constraint of an avatar at work: it puts a bone where its sources say, as VRChat's and Unity's constraints do. The
+/// formulas were checked against both in Unity's play mode.
+///
+/// It thinks in the space of the bone's parent, whose axes are Unity's seen from the other hand (<see cref="VrcUnitySpace"/>),
+/// because a constraint can hold a single axis and Unity counts those as Euler angles.
+/// </summary>
+public sealed class VrcConstraint
+{
+	/// <summary>VRChat's own constraints take more than this, no avatar uses it.</summary>
+	public const int MaxSources = 32;
+
+	enum Kinds { None, Position, Rotation, Scale, Parent, Aim, LookAt }
+
+	struct Source
+	{
+		/// <summary>The bone, -1 for the avatar itself, -2 for the middle of the world.</summary>
+		public int Bone;
+
+		/// <summary>The source's own place in the constraint: some were left out.</summary>
+		public int Number;
+
+		/// <summary>The bone is worked out after this one, so it is read as it was last frame.</summary>
+		public bool Late;
+
+		public Vector3 Offset;
+		public Rotation Turn;
+		public Vector3 Scale;
+		public Vector3 ParentScale;
+
+		/// <summary>What replaces the two offsets once the constraint was let go of the world.</summary>
+		public Vector3 NewOffset;
+		public Rotation NewTurn;
+	}
+
+	public readonly VrcConstraintDefinition Definition;
+
+	/// <summary>Its place in the avatar's description.</summary>
+	public readonly int Number;
+
+	/// <summary>The bone it holds, -1 when it can hold none.</summary>
+	public readonly int Bone = -1;
+
+	readonly Kinds _kind;
+	readonly Source[] _sources = Array.Empty<Source>();
+	readonly int _upBone = -1;
+	bool _upLate;
+
+	readonly Vector3 _restPosition;
+	readonly Vector3 _restEuler;
+	readonly Rotation _restTurn;
+	readonly Vector3 _offset;
+	readonly Rotation _turn;
+	readonly (bool X, bool Y, bool Z) _positionAxes;
+	readonly (bool X, bool Y, bool Z) _rotationAxes;
+	readonly (bool X, bool Y, bool Z) _scaleAxes;
+	readonly Rotation _aim = Rotation.Identity;
+	readonly Vector3 _aimAxis;
+	readonly Vector3 _upVector;
+
+	Vector3 _newOffset;
+	Rotation _newTurn;
+	Transform _last;
+	bool _ran;
+	bool _frozen;
+
+	bool MovesPosition => _kind is Kinds.Position or Kinds.Parent;
+	bool MovesRotation => _kind is Kinds.Rotation or Kinds.Parent or Kinds.Aim or Kinds.LookAt;
+
+	public VrcConstraint( VrcConstraintDefinition definition, int number, Func<string, int> boneIndex )
+	{
+		Definition = definition;
+		Number = number;
+		_kind = definition.Type switch
+		{
+			"Position" => Kinds.Position,
+			"Rotation" => Kinds.Rotation,
+			"Scale" => Kinds.Scale,
+			"Parent" => Kinds.Parent,
+			"Aim" => Kinds.Aim,
+			"LookAt" => Kinds.LookAt,
+			_ => Kinds.None,
+		};
+
+		if ( _kind == Kinds.None ) return;
+
+		Bone = boneIndex( definition.Bone );
+		if ( Bone < 0 ) return;
+
+		var sources = new List<Source>();
+		for ( var i = 0; i < definition.Sources.Count && sources.Count < MaxSources; i++ )
+		{
+			var source = definition.Sources[i];
+			var bone = source.Avatar ? -1 : string.IsNullOrEmpty( source.Bone ) ? -2 : boneIndex( source.Bone );
+			if ( bone == -1 && !source.Avatar ) continue;
+
+			var offset = VrcUnitySpace.Vector( VrcUnitySpace.Safe( source.Position, 40000f ) );
+			var turn = VrcUnitySpace.FromEuler( VrcUnitySpace.Safe( source.Rotation, 36000f ) );
+			sources.Add( new Source
+			{
+				Bone = bone,
+				Number = i,
+				Offset = offset,
+				Turn = turn,
+				NewOffset = offset,
+				NewTurn = turn,
+				Scale = NotZero( source.Scale ),
+				ParentScale = NotZero( source.ParentScale ),
+			} );
+		}
+
+		_sources = sources.ToArray();
+		_restPosition = VrcUnitySpace.Vector( VrcUnitySpace.Safe( definition.PositionAtRest, 40000f ) );
+		_restEuler = VrcUnitySpace.Safe( definition.RotationAtRest, 36000f );
+		_restTurn = VrcUnitySpace.FromEuler( _restEuler );
+		_newOffset = _offset = VrcUnitySpace.Vector( VrcUnitySpace.Safe( definition.PositionOffset, 40000f ) );
+
+		// Unity rolls a look the other way round
+		var about = VrcUnitySpace.Safe( definition.RotationOffset, 36000f );
+		_turn = VrcUnitySpace.FromEuler( about );
+		if ( _kind == Kinds.LookAt && !definition.UseUpBone ) _turn = VrcUnitySpace.FromEuler( new Vector3( 0f, 0f, -VrcUnitySpace.Safe( definition.Roll, -36000f, 36000f ) ) ) * _turn;
+		_newTurn = _turn;
+
+		_positionAxes = Axes( definition.PositionAxes );
+		_rotationAxes = Axes( definition.RotationAxes );
+		_scaleAxes = Axes( definition.ScaleAxes );
+
+		if ( _kind is Kinds.Aim or Kinds.LookAt )
+		{
+			var look = _kind == Kinds.LookAt;
+			_aimAxis = VrcUnitySpace.Vector( look ? new Vector3( 0f, 0f, 1f ) : VrcUnitySpace.Safe( definition.AimAxis, 1000f ) ).Normal;
+			if ( _aimAxis.LengthSquared < 0.5f ) _aimAxis = VrcUnitySpace.Vector( new Vector3( 0f, 0f, 1f ) );
+
+			var up = VrcUnitySpace.Vector( look ? new Vector3( 0f, 1f, 0f ) : VrcUnitySpace.Safe( definition.UpAxis, 1000f ) ).Normal;
+			_aim = Look( _aimAxis, up ).Inverse;
+			_upVector = VrcUnitySpace.Vector( VrcUnitySpace.Safe( definition.UpVector, 1000f ) ).Normal;
+			_upBone = boneIndex( definition.UpBone );
+		}
+	}
+
+	static (bool, bool, bool) Axes( string axes ) => (axes?.Contains( 'x' ) ?? false, axes?.Contains( 'y' ) ?? false, axes?.Contains( 'z' ) ?? false);
+
+	static Vector3 NotZero( Vector3 scale ) => new( NotZero( scale.x ), NotZero( scale.y ), NotZero( scale.z ) );
+	static float NotZero( float value ) => float.IsFinite( value ) && MathF.Abs( value ) > 0.0001f ? value.Clamp( -10000f, 10000f ) : 1f;
+
+	/// <summary>The bones that have to be where they end up before this one can be worked out.</summary>
+	public int DependencyCount => _sources.Length + 1;
+	public int Dependency( int index ) => index < _sources.Length ? _sources[index].Bone : _upBone;
+
+	/// <summary>That bone needs this one first: it is read as it was last frame.</summary>
+	public void MakeLate( int index )
+	{
+		if ( index < _sources.Length ) _sources[index].Late = true;
+		else _upLate = true;
+	}
+
+	/// <summary>
+	/// Moves its bone.
+	/// </summary>
+	public void Apply( VrcAvatarPose pose, VrcAvatarState state )
+	{
+		ref var world = ref pose.World[Bone];
+		var parent = pose.ParentOf( Bone );
+
+		if ( state.ConstraintFrozen[Number] )
+		{
+			if ( !_frozen )
+			{
+				_frozen = true;
+				if ( !_ran ) _last = world;
+			}
+
+			Finish( pose, parent, MovesPosition ? _last.Position : world.Position, MovesRotation ? _last.Rotation : world.Rotation, world.Scale );
+			return;
+		}
+
+		var weights = state.ConstraintSources[Number];
+		if ( _frozen )
+		{
+			_frozen = false;
+			if ( Definition.Rebake ) Rebake( pose, parent, weights );
+		}
+
+		var position = world.Position;
+		var rotation = world.Rotation;
+		var scale = world.Scale;
+		var weight = VrcUnitySpace.Safe( state.ConstraintWeights[Number], 0f, 1f );
+
+		switch ( _kind )
+		{
+			case Kinds.Scale:
+				scale = Scaled( pose, parent, weights, weight, scale );
+				break;
+
+			case Kinds.Position:
+			case Kinds.Parent:
+				if ( !Gather( pose, parent, weights, out var local, out var turn ) )
+				{
+					local = _restPosition;
+					turn = _restTurn;
+				}
+
+				position = Place( parent, local, weight, position );
+				if ( _kind == Kinds.Parent ) rotation = Turned( parent, turn, weight, rotation );
+				break;
+
+			case Kinds.Rotation:
+				rotation = Turned( parent, Gather( pose, parent, weights, out _, out var average ) ? average * _newTurn : _restTurn, weight, rotation );
+				break;
+
+			case Kinds.Aim:
+			case Kinds.LookAt:
+				rotation = Turned( parent, Aimed( pose, parent, weights, out var aimed ) ? aimed * _newTurn : _restTurn, weight, rotation );
+				break;
+		}
+
+		Finish( pose, parent, position, rotation, scale );
+	}
+
+	void Finish( VrcAvatarPose pose, in Transform parent, Vector3 position, Rotation rotation, Vector3 scale )
+	{
+		ref var world = ref pose.World[Bone];
+
+		// A constraint that feeds itself can run away: it is not followed out of the map
+		if ( !VrcUnitySpace.IsFinite( position ) || (position - pose.Root.Position).LengthSquared > 1e10f ) position = world.Position;
+		if ( !VrcUnitySpace.IsFinite( rotation ) ) rotation = world.Rotation;
+		if ( !VrcUnitySpace.IsFinite( scale ) ) scale = world.Scale;
+
+		world = new Transform( position, VrcUnitySpace.Normal( rotation ), scale );
+		_last = world;
+		_ran = true;
+
+		// A constraint that stops leaves its bone where it was against its parent
+		pose.Leave( Bone, ToLocal( parent, position ), parent.Rotation.Inverse * world.Rotation, Divide( scale, parent.Scale ) );
+	}
+
+	static Vector3 ToLocal( in Transform parent, Vector3 position ) => Divide( parent.Rotation.Inverse * (position - parent.Position), parent.Scale );
+
+	static Vector3 Divide( Vector3 a, Vector3 b ) => new( a.x / NotZero( b.x ), a.y / NotZero( b.y ), a.z / NotZero( b.z ) );
+
+	/// <summary>The sources put together, in the bone's parent's space. False when none has a weight.</summary>
+	bool Gather( VrcAvatarPose pose, in Transform parent, float[] weights, out Vector3 position, out Rotation turn )
+	{
+		var sum = Vector3.Zero;
+		var total = 0f;
+		float x = 0f, y = 0f, z = 0f, w = 0f;
+		var first = Rotation.Identity;
+
+		for ( var i = 0; i < _sources.Length; i++ )
+		{
+			ref var source = ref _sources[i];
+			var weight = Weight( weights, source.Number );
+			if ( weight <= 0f ) continue;
+
+			Vector3 at;
+			Rotation rotation;
+			if ( Definition.Local && source.Bone >= 0 )
+			{
+				// What the source does against its own parent, in Unity's lengths
+				var place = pose.Read( source.Bone, source.Late );
+				var above = pose.ParentOf( source.Bone );
+				at = Divide( ToLocal( above, place.Position ), VrcUnitySpace.Scale( source.ParentScale ) );
+				rotation = above.Rotation.Inverse * place.Rotation;
+				if ( _kind == Kinds.Parent ) at += rotation * source.NewOffset;
+			}
+			else
+			{
+				var place = Place( pose, source );
+				at = place.Position;
+				rotation = place.Rotation;
+				if ( _kind == Kinds.Parent ) at += rotation * (source.NewOffset * pose.Root.Scale);
+			}
+
+			if ( _kind == Kinds.Parent ) rotation *= source.NewTurn;
+			if ( total == 0f ) first = rotation;
+			if ( VrcUnitySpace.Dot( first, rotation ) < 0f ) rotation = new Rotation( -rotation.x, -rotation.y, -rotation.z, -rotation.w );
+
+			sum += at * weight;
+			x += rotation.x * weight;
+			y += rotation.y * weight;
+			z += rotation.z * weight;
+			w += rotation.w * weight;
+			total += weight;
+		}
+
+		position = default;
+		turn = Rotation.Identity;
+		if ( total <= 0f ) return false;
+
+		position = sum / total;
+		turn = VrcUnitySpace.Normal( new Rotation( x, y, z, w ) );
+		if ( Definition.Local ) position *= VrcUnitySpace.Scale( NotZero( Definition.ParentScale ) );
+		else
+		{
+			position = ToLocal( parent, position );
+			turn = parent.Rotation.Inverse * turn;
+		}
+
+		if ( _kind == Kinds.Position ) position += _newOffset;
+		return true;
+	}
+
+	static float Weight( float[] weights, int number ) => number < weights.Length ? VrcUnitySpace.Safe( weights[number], 0f, 1000f ) : 0f;
+
+	static Transform Place( VrcAvatarPose pose, in Source source )
+	{
+		return source.Bone >= 0 ? pose.Read( source.Bone, source.Late ) : source.Bone == -1 ? pose.ParentOf( -1 ) : new Transform( Vector3.Zero, VrcUnitySpace.ToModel );
+	}
+
+	/// <summary>A place in the parent's space, as far as the weight and the axes let it, in the world.</summary>
+	Vector3 Place( in Transform parent, Vector3 local, float weight, Vector3 now )
+	{
+		local = _restPosition + (local - _restPosition) * weight;
+		if ( _positionAxes is not (true, true, true ) )
+		{
+			var wanted = VrcUnitySpace.VectorBack( local );
+			var still = VrcUnitySpace.VectorBack( ToLocal( parent, now ) );
+			local = VrcUnitySpace.Vector( new Vector3( _positionAxes.X ? wanted.x : still.x, _positionAxes.Y ? wanted.y : still.y, _positionAxes.Z ? wanted.z : still.z ) );
+		}
+
+		return parent.Position + parent.Rotation * (parent.Scale * local);
+	}
+
+	Rotation Turned( in Transform parent, Rotation local, float weight, Rotation now )
+	{
+		if ( _rotationAxes is not (true, true, true ) )
+		{
+			var wanted = VrcUnitySpace.ToEuler( local );
+			var still = VrcUnitySpace.ToEuler( parent.Rotation.Inverse * now );
+			local = VrcUnitySpace.FromEuler( new Vector3( _rotationAxes.X ? wanted.x : still.x, _rotationAxes.Y ? wanted.y : still.y, _rotationAxes.Z ? wanted.z : still.z ) );
+		}
+
+		if ( weight < 1f ) local = VrcUnitySpace.Blend( _restTurn, local, weight );
+		return parent.Rotation * local;
+	}
+
+	/// <summary>
+	/// The turn that points the aim axis at the sources.
+	/// </summary>
+	bool Aimed( VrcAvatarPose pose, in Transform parent, float[] weights, out Rotation turn )
+	{
+		turn = Rotation.Identity;
+		var sum = Vector3.Zero;
+		var total = 0f;
+		for ( var i = 0; i < _sources.Length; i++ )
+		{
+			ref var source = ref _sources[i];
+			var weight = Weight( weights, source.Number );
+			if ( weight <= 0f ) continue;
+
+			if ( Definition.Local && source.Bone >= 0 )
+				sum += Divide( ToLocal( pose.ParentOf( source.Bone ), pose.Read( source.Bone, source.Late ).Position ), VrcUnitySpace.Scale( source.ParentScale ) ) * weight;
+			else sum += Place( pose, source ).Position * weight;
+
+			total += weight;
+		}
+
+		if ( total <= 0f ) return false;
+
+		Vector3 toward;
+		Vector3 up;
+		var local = Definition.Local;
+		var position = pose.World[Bone].Position;
+		if ( local ) toward = sum / total * VrcUnitySpace.Scale( NotZero( Definition.ParentScale ) ) - ToLocal( parent, position );
+		else toward = sum / total - position;
+		if ( toward.LengthSquared < 0.000001f ) return false;
+
+		var kind = _kind == Kinds.LookAt ? Definition.UseUpBone ? "ObjectUp" : "SceneUp" : Definition.Up;
+		if ( _upBone < 0 && kind is "ObjectUp" ) kind = "SceneUp";
+		switch ( kind )
+		{
+			case "None":
+				// The shortest turn from how the axis lies in the world (or in the parent)
+				var still = local ? _aimAxis : VrcUnitySpace.ToModel * _aimAxis;
+				toward = toward.Normal;
+				turn = VrcUnitySpace.Between( still, toward );
+				if ( !local ) turn = parent.Rotation.Inverse * (turn * VrcUnitySpace.ToModel);
+				return true;
+
+			case "ObjectUp":
+				var at = pose.Read( _upBone, _upLate ).Position;
+				up = local ? ToLocal( parent, at ) - ToLocal( parent, position ) : at - position;
+				break;
+
+			case "ObjectRotationUp":
+				var by = _upBone >= 0 ? pose.Read( _upBone, _upLate ).Rotation : VrcUnitySpace.ToModel;
+				up = by * _upVector;
+				if ( local ) up = parent.Rotation.Inverse * up;
+				break;
+
+			case "Vector":
+				up = local ? _upVector : VrcUnitySpace.ToModel * _upVector;
+				break;
+
+			default:
+				up = Vector3.Up;
+				break;
+		}
+
+		turn = Look( toward, up ) * _aim;
+		if ( !local ) turn = parent.Rotation.Inverse * turn;
+		return true;
+	}
+
+	static Rotation Look( Vector3 forward, Vector3 up )
+	{
+		forward = forward.Normal;
+		up -= forward * Vector3.Dot( up, forward );
+		if ( up.LengthSquared < 0.0000001f )
+		{
+			up = MathF.Abs( forward.z ) < 0.9f ? Vector3.Up : Vector3.Forward;
+			up -= forward * Vector3.Dot( up, forward );
+		}
+
+		return Rotation.LookAt( forward, up.Normal );
+	}
+
+	/// <summary>Several scales are put together as a product, not a sum.</summary>
+	Vector3 Scaled( VrcAvatarPose pose, in Transform parent, float[] weights, float weight, Vector3 now )
+	{
+		var sum = Vector3.Zero;
+		var total = 0f;
+		var root = pose.Root.Scale.x;
+		for ( var i = 0; i < _sources.Length; i++ )
+		{
+			ref var source = ref _sources[i];
+			var part = Weight( weights, source.Number );
+			if ( part <= 0f ) continue;
+
+			// The skeleton has the avatar's scales baked in: 1 is the one the source was exported with
+			var grown = Vector3.One;
+			if ( source.Bone >= 0 )
+			{
+				grown = pose.Read( source.Bone, source.Late ).Scale;
+				grown = Definition.Local ? Divide( grown, pose.ParentOf( source.Bone ).Scale ) : grown / root;
+			}
+
+			var scale = source.Scale * VrcUnitySpace.Scale( grown );
+			sum += new Vector3( Log( scale.x ), Log( scale.y ), Log( scale.z ) ) * part;
+			total += part;
+		}
+
+		var rest = VrcUnitySpace.Safe( Definition.ScaleAtRest, 10000f, Vector3.One );
+		var exported = NotZero( Definition.ScaleExported );
+		var still = exported * VrcUnitySpace.Scale( Divide( now, parent.Scale ) );
+		var wanted = rest;
+		if ( total > 0f )
+		{
+			sum /= total;
+			wanted = new Vector3( MathF.Exp( sum.x ), MathF.Exp( sum.y ), MathF.Exp( sum.z ) ) * VrcUnitySpace.Safe( Definition.ScaleOffset, 10000f, Vector3.One );
+			if ( !Definition.Local ) wanted = Divide( wanted, NotZero( Definition.ParentScale ) * VrcUnitySpace.Scale( parent.Scale / root ) );
+		}
+
+		wanted = rest + (wanted - rest) * weight;
+		wanted = new Vector3( _scaleAxes.X ? wanted.x : still.x, _scaleAxes.Y ? wanted.y : still.y, _scaleAxes.Z ? wanted.z : still.z );
+		wanted = Divide( wanted, exported );
+		return parent.Scale * VrcUnitySpace.Scale( VrcUnitySpace.Safe( wanted, 1000f, Vector3.One ) );
+	}
+
+	static float Log( float value ) => MathF.Log( MathF.Max( 0.0001f, MathF.Abs( value ) ) );
+
+	/// <summary>
+	/// The offsets that keep the bone where the world held it.
+	/// </summary>
+	void Rebake( VrcAvatarPose pose, in Transform parent, float[] weights )
+	{
+		if ( _kind == Kinds.Parent )
+		{
+			for ( var i = 0; i < _sources.Length; i++ )
+			{
+				ref var source = ref _sources[i];
+				var place = Place( pose, source );
+				source.NewOffset = place.Rotation.Inverse * (_last.Position - place.Position) / MathF.Max( 0.0001f, pose.Root.Scale.x );
+				source.NewTurn = place.Rotation.Inverse * _last.Rotation;
+			}
+
+			return;
+		}
+
+		_newOffset = Vector3.Zero;
+		if ( !Gather( pose, parent, weights, out var position, out var turn ) ) return;
+
+		if ( _kind == Kinds.Position ) _newOffset = ToLocal( parent, _last.Position ) - position;
+		if ( _kind == Kinds.Rotation ) _newTurn = turn.Inverse * (parent.Rotation.Inverse * _last.Rotation);
+	}
+}

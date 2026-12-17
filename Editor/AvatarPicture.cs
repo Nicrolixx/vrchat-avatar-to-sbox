@@ -1,12 +1,27 @@
 using System;
-using System.Collections.Generic;
-using UnityEditor;
+using System.IO;
 using UnityEngine;
 
 namespace VRChatToSbox
 {
+    /// <summary>How the avatar stands in its picture.</summary>
+    [Serializable]
+    public sealed class PictureView
+    {
+        public const float UsualAngle = -20f;
+
+        /// <summary>The side the avatar is seen from, in degrees around it. 0 is right in front.</summary>
+        public float Angle = UsualAngle;
+
+        /// <summary>The head and shoulders instead of the whole body.</summary>
+        public bool Bust;
+
+        /// <summary>An image of the person's own (PNG or JPEG), used in place of a picture of the avatar.</summary>
+        public string File;
+    }
+
     /// <summary>
-    /// A picture of the avatar for a game's menus: the built copy, alone in front of a plain background, arms lowered.
+    /// A picture of the avatar for a game's menus: the avatar alone in front of a plain background, arms lowered.
     /// </summary>
     public static class AvatarPicture
     {
@@ -16,85 +31,40 @@ namespace VRChatToSbox
         /// <summary>Width and height, in pixels.</summary>
         public const int Size = 512;
 
-        private const float FieldOfView = 20f;
-        private const float ArmsFromVertical = 28f;
-        private static readonly Color Background = new Color32( 46, 50, 58, 255 );
+        private const long LargestFile = 64 * 1024 * 1024;
 
         /// <summary>
         /// The picture as a PNG file, or null when it could not be taken: an export goes on without it.
         /// </summary>
-        /// <param name="avatar">The built copy of the avatar. It is not changed: a copy of it is photographed.</param>
-        public static byte[] Take( GameObject avatar, ExportReport report )
+        /// <param name="avatar">The built copy of the avatar. It is only read.</param>
+        public static byte[] Take( GameObject avatar, PictureView view, ExportReport report )
         {
-            PreviewRenderUtility preview = null;
-            GameObject model = null;
-            var baked = new List<Mesh>();
-            Texture2D picture = null;
+            if ( !string.IsNullOrEmpty( view?.File ) )
+            {
+                var chosen = FromFile( view.File );
+                if ( chosen != null ) return chosen;
+                report.Warn( "The image chosen for the avatar could not be read: a picture of the avatar is used." );
+            }
 
             try
             {
-                preview = new PreviewRenderUtility();
-
-                // The scene keeps the avatar's own copy and whatever stands around it: the picture has its own scene
-                model = UnityEngine.Object.Instantiate( avatar );
-                model.transform.SetPositionAndRotation( Vector3.zero, Quaternion.identity );
-                preview.AddSingleGO( model );
-
-                // The preview draws skinned meshes as they were skinned last, not as the bones now stand: the avatar is
-                // photographed as a statue of its meshes, baked in the pose
-                LowerArms( model );
-                var statue = Statue( model, baked );
-                preview.AddSingleGO( statue );
-                model.SetActive( false );
-
-                if ( !Measure( statue, out var bounds ) )
+                using ( var studio = AvatarStudio.Open( avatar ) )
                 {
-                    report.Warn( "No picture of the avatar was taken: nothing of it is drawn." );
-                    return null;
+                    if ( studio != null ) return studio.Png( view );
                 }
 
-                var up = Vector3.up;
-                var toCamera = ( Quaternion.AngleAxis( -20f, up ) * Vector3.forward + up * 0.08f ).normalized;
-                var rotation = Quaternion.LookRotation( -toCamera, up );
-                Extents( bounds, rotation, out var halfWidth, out var halfHeight, out var halfDepth );
-
-                var distance = Mathf.Max( halfWidth, halfHeight ) * 1.03f / Mathf.Tan( FieldOfView * 0.5f * Mathf.Deg2Rad ) + halfDepth;
-                var camera = preview.camera;
-                camera.transform.SetPositionAndRotation( bounds.center + toCamera * distance, rotation );
-                camera.fieldOfView = FieldOfView;
-                camera.nearClipPlane = Mathf.Max( 0.01f, distance - halfDepth * 2f - 0.5f );
-                camera.farClipPlane = distance + halfDepth * 2f + 0.5f;
-                camera.clearFlags = CameraClearFlags.SolidColor;
-                camera.backgroundColor = Background;
-
-                // One light from above the camera's shoulder, a weak one from the other side
-                preview.lights[0].intensity = 1.1f;
-                preview.lights[0].transform.rotation = Quaternion.LookRotation( -( toCamera + up * 0.6f + rotation * Vector3.right * 0.5f ).normalized, up );
-                preview.lights[1].intensity = 0.35f;
-                preview.lights[1].transform.rotation = Quaternion.LookRotation( -( toCamera - rotation * Vector3.right * 1.2f ).normalized, up );
-                preview.ambientColor = new Color( 0.42f, 0.42f, 0.44f );
-
-                preview.BeginStaticPreview( new Rect( 0, 0, Size, Size ) );
-                preview.Render( false, false );
-                picture = preview.EndStaticPreview();
-                return picture != null ? picture.EncodeToPNG() : null;
+                report.Warn( "No picture of the avatar was taken: nothing of it is drawn." );
             }
             catch ( Exception e )
             {
                 report.Warn( $"No picture of the avatar was taken: {e.GetType().Name}: {e.Message}" );
-                return null;
             }
-            finally
-            {
-                if ( picture != null ) UnityEngine.Object.DestroyImmediate( picture );
-                preview?.Cleanup();
-                if ( model != null ) UnityEngine.Object.DestroyImmediate( model );
-                foreach ( var mesh in baked ) UnityEngine.Object.DestroyImmediate( mesh );
-            }
+
+            return null;
         }
 
         /// <summary>
-        /// The same picture as a JPEG file, which is several times smaller: what an avatar server is sent.
+        /// The same picture as a JPEG file, which is several times smaller: what a game and an avatar server are given.
         /// </summary>
         public static byte[] AsJpeg( byte[] png )
         {
@@ -111,119 +81,58 @@ namespace VRChatToSbox
             }
         }
 
-        // Avatars are made with the arms straight out, which is wide and says little of how it looks when worn
-        private static void LowerArms( GameObject model )
+        /// <summary>
+        /// An image of this machine as a picture: its middle square, at <see cref="Size"/>. Null when it is not a PNG or
+        /// JPEG file that can be read.
+        /// </summary>
+        public static byte[] FromFile( string path )
         {
-            var animator = model.GetComponent<Animator>();
-            if ( animator == null || animator.avatar == null || !animator.avatar.isHuman ) return;
+            var source = Load( path );
+            if ( source == null ) return null;
 
-            // An Animator outside a playing scene answers no bone: they are found by the names the avatar maps. Clothes
-            // can bring bones of the same name: the body's is the one that carries the most below it.
-            var bones = new Dictionary<string, Transform>();
-            foreach ( var child in model.GetComponentsInChildren<Transform>( true ) )
+            var target = RenderTexture.GetTemporary( Size, Size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB );
+            var previous = RenderTexture.active;
+            var square = new Texture2D( Size, Size, TextureFormat.RGB24, false );
+            try
             {
-                if ( !bones.TryGetValue( child.name, out var known ) || Carried( child ) > Carried( known ) ) bones[child.name] = child;
+                source.wrapMode = TextureWrapMode.Clamp;
+                var side = Mathf.Min( source.width, source.height );
+                var scale = new Vector2( (float)side / source.width, (float)side / source.height );
+
+                // A portrait keeps its upper part, where the face is
+                var offset = new Vector2( ( 1f - scale.x ) * 0.5f, ( 1f - scale.y ) * 0.8f );
+                Graphics.Blit( source, target, scale, offset );
+                RenderTexture.active = target;
+                square.ReadPixels( new Rect( 0, 0, Size, Size ), 0, 0, false );
+                square.Apply( false, false );
+                return square.EncodeToPNG();
             }
-
-            var human = animator.avatar.humanDescription.human;
-            Transform Bone( string name )
+            finally
             {
-                foreach ( var bone in human )
-                {
-                    if ( bone.humanName == name ) return bones.TryGetValue( bone.boneName, out var found ) ? found : null;
-                }
+                RenderTexture.active = previous;
+                RenderTexture.ReleaseTemporary( target );
+                UnityEngine.Object.DestroyImmediate( square );
+                UnityEngine.Object.DestroyImmediate( source );
+            }
+        }
 
+        private static Texture2D Load( string path )
+        {
+            byte[] bytes;
+            try
+            {
+                if ( !File.Exists( path ) || new FileInfo( path ).Length > LargestFile ) return null;
+                bytes = File.ReadAllBytes( path );
+            }
+            catch ( Exception e ) when ( e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException )
+            {
                 return null;
             }
 
-            Lower( Bone( "LeftUpperArm" ), Bone( "LeftLowerArm" ) );
-            Lower( Bone( "RightUpperArm" ), Bone( "RightLowerArm" ) );
-        }
-
-        private static int Carried( Transform bone ) => bone.GetComponentsInChildren<Transform>( true ).Length;
-
-        private static void Lower( Transform upper, Transform lower )
-        {
-            if ( upper == null || lower == null ) return;
-
-            var direction = lower.position - upper.position;
-            if ( direction.sqrMagnitude < 1e-8f ) return;
-
-            var angle = Vector3.Angle( direction, Vector3.down );
-            if ( angle <= ArmsFromVertical ) return;
-
-            var target = Vector3.RotateTowards( direction, Vector3.down, ( angle - ArmsFromVertical ) * Mathf.Deg2Rad, 0f );
-            upper.rotation = Quaternion.FromToRotation( direction, target ) * upper.rotation;
-        }
-
-        // Every mesh the avatar draws, as it stands now, as a plain mesh
-        private static GameObject Statue( GameObject model, List<Mesh> baked )
-        {
-            var statue = new GameObject( "Avatar picture" ) { hideFlags = HideFlags.HideAndDontSave };
-
-            foreach ( var renderer in model.GetComponentsInChildren<Renderer>( false ) )
-            {
-                if ( !renderer.enabled ) continue;
-
-                Mesh mesh;
-                if ( renderer is SkinnedMeshRenderer skinned )
-                {
-                    if ( skinned.sharedMesh == null ) continue;
-
-                    mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-                    baked.Add( mesh );
-                    skinned.BakeMesh( mesh, true );
-                    if ( mesh.vertexCount == 0 ) continue;
-                }
-                else if ( renderer is MeshRenderer )
-                {
-                    mesh = renderer.GetComponent<MeshFilter>()?.sharedMesh;
-                    if ( mesh == null ) continue;
-                }
-                else continue;
-
-                var part = new GameObject( renderer.name ) { hideFlags = HideFlags.HideAndDontSave };
-                part.transform.SetParent( statue.transform, false );
-
-                // A baked mesh carries its renderer's scale; a plain one keeps its own
-                var scale = renderer is SkinnedMeshRenderer ? Vector3.one : renderer.transform.lossyScale;
-                part.transform.SetPositionAndRotation( renderer.transform.position, renderer.transform.rotation );
-                part.transform.localScale = scale;
-
-                part.AddComponent<MeshFilter>().sharedMesh = mesh;
-                part.AddComponent<MeshRenderer>().sharedMaterials = renderer.sharedMaterials;
-            }
-
-            return statue;
-        }
-
-        private static bool Measure( GameObject statue, out Bounds bounds )
-        {
-            bounds = default;
-            var found = false;
-
-            foreach ( var renderer in statue.GetComponentsInChildren<MeshRenderer>() )
-            {
-                if ( found ) bounds.Encapsulate( renderer.bounds );
-                else bounds = renderer.bounds;
-
-                found = true;
-            }
-
-            return found && bounds.size.sqrMagnitude > 1e-8f;
-        }
-
-        // Half of what the box covers across, up and along a camera turned like this
-        private static void Extents( Bounds bounds, Quaternion rotation, out float halfWidth, out float halfHeight, out float halfDepth )
-        {
-            var right = rotation * Vector3.right;
-            var up = rotation * Vector3.up;
-            var forward = rotation * Vector3.forward;
-            var extents = bounds.extents;
-
-            halfWidth = Mathf.Abs( right.x ) * extents.x + Mathf.Abs( right.y ) * extents.y + Mathf.Abs( right.z ) * extents.z;
-            halfHeight = Mathf.Abs( up.x ) * extents.x + Mathf.Abs( up.y ) * extents.y + Mathf.Abs( up.z ) * extents.z;
-            halfDepth = Mathf.Abs( forward.x ) * extents.x + Mathf.Abs( forward.y ) * extents.y + Mathf.Abs( forward.z ) * extents.z;
+            var texture = new Texture2D( 2, 2, TextureFormat.RGBA32, true ) { hideFlags = HideFlags.HideAndDontSave };
+            if ( texture.LoadImage( bytes ) ) return texture;
+            UnityEngine.Object.DestroyImmediate( texture );
+            return null;
         }
     }
 }

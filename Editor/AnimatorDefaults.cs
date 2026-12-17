@@ -1,6 +1,6 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 
 namespace VRChatToSbox
@@ -16,29 +16,21 @@ namespace VRChatToSbox
         private const float SimulatedSeconds = 6f;
         private const float Step = 0.1f;
 
-        // What VRChat feeds an avatar standing still, seen by another player
-        private static readonly Dictionary<string, float> BuiltIn = new Dictionary<string, float>( StringComparer.Ordinal )
-        {
-            { "IsLocal", 0f }, { "Viseme", 0f }, { "Voice", 0f }, { "GestureLeft", 0f }, { "GestureRight", 0f },
-            { "GestureLeftWeight", 0f }, { "GestureRightWeight", 0f }, { "AngularY", 0f }, { "VelocityX", 0f },
-            { "VelocityY", 0f }, { "VelocityZ", 0f }, { "VelocityMagnitude", 0f }, { "Upright", 1f }, { "Grounded", 1f },
-            { "Seated", 0f }, { "AFK", 0f }, { "TrackingType", 3f }, { "VRMode", 1f }, { "MuteSelf", 0f },
-            { "InStation", 0f }, { "Earmuffs", 0f }, { "IsOnFriendsList", 0f }, { "AvatarVersion", 3f },
-            { "ScaleModified", 0f }, { "ScaleFactor", 1f }, { "ScaleFactorInverse", 1f }, { "EyeHeightAsPercent", 0.5f },
-            { "IsAnimatorEnabled", 1f },
-        };
-
         public static void Apply( GameObject avatar, ExportReport report )
         {
             var animator = avatar.GetComponent<Animator>();
             if ( animator == null ) return;
 
-            var descriptorType = Reflect.FindType( "VRC.SDK3.Avatars.Components.VRCAvatarDescriptor" );
-            var descriptor = descriptorType != null ? avatar.GetComponent( descriptorType ) : null;
-            if ( descriptor == null ) return;
+            // Read before anything moves: what the avatar is like then is what the controller falls back to
+            FxReading reading;
+            try { reading = FxReading.Of( avatar ); }
+            catch ( Exception e )
+            {
+                report.Warn( $"The avatar's FX controller could not be read ({e.GetType().Name}: {e.Message}): it is exported as it is in the scene." );
+                return;
+            }
 
-            var controller = FxController( descriptor );
-            if ( controller == null ) return;
+            if ( reading == null ) return;
 
             // The pose must stay the one the model is exported in, whatever the controller holds
             var kept = new List<KeyValuePair<Transform, Pose>>();
@@ -56,32 +48,20 @@ namespace VRChatToSbox
                 animator.enabled = true;
                 animator.applyRootMotion = false;
                 animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-                animator.runtimeAnimatorController = controller;
+                animator.runtimeAnimatorController = reading.Controller;
                 animator.Rebind();
 
-                var defaults = ExpressionDefaults( descriptor );
-                var viewPosition = Reflect.Get<Vector3>( descriptor, "ViewPosition" );
-                defaults["EyeHeightAsMeters"] = viewPosition.y;
+                var play = new Playing( animator, reading.Graph );
+                foreach ( var parameter in reading.Graph.Parameters.Values ) play.Set( parameter.Name, parameter.Default );
 
-                var set = 0;
-                foreach ( var parameter in animator.parameters )
-                {
-                    if ( !defaults.TryGetValue( parameter.name, out var value ) && !BuiltIn.TryGetValue( parameter.name, out value ) ) continue;
-                    switch ( parameter.type )
-                    {
-                        case AnimatorControllerParameterType.Bool: animator.SetBool( parameter.name, value != 0f ); break;
-                        case AnimatorControllerParameterType.Int: animator.SetInteger( parameter.name, Mathf.RoundToInt( value ) ); break;
-                        case AnimatorControllerParameterType.Float: animator.SetFloat( parameter.name, value ); break;
-                        default: continue;
-                    }
+                // As its wearer sees it first: what the states set by themselves is often set by their game alone. Then as
+                // the other players see it, with the values they got from there
+                play.Set( "IsLocal", 1f );
+                play.Run( SimulatedSeconds * 0.5f, true );
+                play.Set( "IsLocal", 0f );
+                play.Run( SimulatedSeconds, false );
 
-                    set++;
-                }
-
-                animator.Update( 0f );
-                for ( var time = 0f; time < SimulatedSeconds; time += Step ) animator.Update( Step );
-
-                report.Info( $"The FX controller '{controller.name}' was played to its resting state ({animator.layerCount} layers, {set} parameters at their default)." );
+                report.Info( $"The FX controller '{reading.Controller.name}' was played to its resting state ({animator.layerCount} layers, {reading.Graph.Parameters.Count} parameters at their default)." );
             }
             catch ( Exception e )
             {
@@ -104,35 +84,92 @@ namespace VRChatToSbox
             scales.Add( transform.localScale );
         }
 
-        private static RuntimeAnimatorController FxController( Component descriptor )
+        /// <summary>
+        /// Plays the controller, and does what its parameter drivers would: VRChat runs those, nothing does in the editor.
+        /// </summary>
+        private sealed class Playing
         {
-            if ( !( Reflect.Get( descriptor, "baseAnimationLayers" ) is IEnumerable layers ) ) return null;
-            foreach ( var layer in layers )
+            private readonly Animator animator;
+            private readonly Dictionary<string, AnimatorControllerParameterType> types = new Dictionary<string, AnimatorControllerParameterType>( StringComparer.Ordinal );
+            private readonly Dictionary<string, float> others = new Dictionary<string, float>( StringComparer.Ordinal );
+            private readonly Dictionary<int, FxState>[] states;
+            private readonly int[] current;
+
+            public Playing( Animator animator, FxGraph graph )
             {
-                if ( layer == null || Reflect.EnumName( layer, "type", "" ) != "FX" ) continue;
-                if ( Reflect.Get<bool>( layer, "isDefault" ) ) return null;
-                return Reflect.Get( layer, "animatorController" ) as RuntimeAnimatorController;
+                this.animator = animator;
+                foreach ( var parameter in animator.parameters ) types[parameter.name] = parameter.type;
+
+                states = new Dictionary<int, FxState>[animator.layerCount];
+                current = new int[animator.layerCount];
+                foreach ( var layer in graph.Layers )
+                {
+                    if ( layer.Index >= states.Length || !layer.States.Any( s => s.Drivers.Count > 0 ) ) continue;
+                    states[layer.Index] = new Dictionary<int, FxState>();
+                    foreach ( var state in layer.States ) states[layer.Index][Animator.StringToHash( state.Path )] = state;
+                }
             }
 
-            return null;
-        }
-
-        private static Dictionary<string, float> ExpressionDefaults( Component descriptor )
-        {
-            var result = new Dictionary<string, float>( StringComparer.Ordinal );
-            var asset = Reflect.Get( descriptor, "expressionParameters" ) as UnityEngine.Object;
-            if ( asset == null ) return result;
-            if ( !( Reflect.Get( asset, "parameters" ) is IEnumerable parameters ) ) return result;
-
-            foreach ( var parameter in parameters )
+            public void Set( string name, float value )
             {
-                if ( parameter == null ) continue;
-                var name = Reflect.Get( parameter, "name" ) as string;
-                if ( string.IsNullOrEmpty( name ) ) continue;
-                result[name] = Reflect.Get<float>( parameter, "defaultValue" );
+                if ( !types.TryGetValue( name, out var type ) )
+                {
+                    others[name] = value;
+                    return;
+                }
+
+                switch ( type )
+                {
+                    case AnimatorControllerParameterType.Bool: animator.SetBool( name, value != 0f ); break;
+                    case AnimatorControllerParameterType.Int: animator.SetInteger( name, Mathf.RoundToInt( value ) ); break;
+                    case AnimatorControllerParameterType.Float: animator.SetFloat( name, value ); break;
+                    case AnimatorControllerParameterType.Trigger: if ( value != 0f ) animator.SetTrigger( name ); else animator.ResetTrigger( name ); break;
+                }
             }
 
-            return result;
+            private float Get( string name )
+            {
+                if ( !types.TryGetValue( name ?? "", out var type ) ) return others.TryGetValue( name ?? "", out var value ) ? value : 0f;
+                return type == AnimatorControllerParameterType.Float ? animator.GetFloat( name ) : type == AnimatorControllerParameterType.Int ? animator.GetInteger( name ) : animator.GetBool( name ) ? 1f : 0f;
+            }
+
+            public void Run( float seconds, bool local )
+            {
+                animator.Update( 0f );
+                Drive( local );
+                for ( var time = 0f; time < seconds; time += Step )
+                {
+                    animator.Update( Step );
+                    Drive( local );
+                }
+            }
+
+            private void Drive( bool local )
+            {
+                for ( var i = 0; i < states.Length; i++ )
+                {
+                    if ( states[i] == null ) continue;
+
+                    // A state is entered as soon as the transition to it starts
+                    var info = animator.IsInTransition( i ) ? animator.GetNextAnimatorStateInfo( i ) : animator.GetCurrentAnimatorStateInfo( i );
+                    if ( info.fullPathHash == current[i] ) continue;
+                    current[i] = info.fullPathHash;
+                    if ( !states[i].TryGetValue( current[i], out var state ) ) continue;
+
+                    foreach ( var driver in state.Drivers )
+                    {
+                        if ( driver.LocalOnly && !local ) continue;
+                        if ( driver.Kind == 0 ) Set( driver.Name, driver.Value );
+                        else if ( driver.Kind == 1 ) Set( driver.Name, Get( driver.Name ) + driver.Value );
+                        else if ( driver.Kind == 3 )
+                        {
+                            var value = Get( driver.Source );
+                            if ( driver.Convert && driver.From.x != driver.From.y ) value = Mathf.Lerp( driver.To.x, driver.To.y, ( value - driver.From.x ) / ( driver.From.y - driver.From.x ) );
+                            Set( driver.Name, value );
+                        }
+                    }
+                }
+            }
         }
     }
 }

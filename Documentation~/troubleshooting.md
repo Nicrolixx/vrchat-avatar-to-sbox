@@ -11,10 +11,33 @@ The package did not compile. Look at the Console: a compile error anywhere in th
 from loading. The exporter itself has no dependency and compiles in an empty Unity 2022.3 project. If the exporter is
 installed twice (once in `Assets/` from the `.unitypackage`, once through the Package Manager), remove one copy.
 
+### The window does not find the game
+
+The game makes its `avatars/import` folder when it starts: start it once, then press "Look again". It also has to be a
+game that takes avatars. If s&box is in a place Steam does not know, press "Choose its folder..." and pick the
+game's `avatars/import` folder, in `<s&box>/data/<organisation>/<game>/`.
+
+### The avatar is too large
+
+Everything a toggle can show is exported, so an avatar with a whole wardrobe is heavy. In "What is exported", untick the
+outfits you do not need and choose lighter textures: the window shows the size to expect. "Advanced" > "Export the menu,
+gestures and faces", unticked, keeps only the outfit the avatar starts in.
+
+### The export stops with "The VRChat build tools removed the avatar" or with an error of another tool
+
+The exporter builds the avatar as an upload does. Try "Build & Publish" of the VRChat SDK up to its checks: the tool that
+fails says why there. To see the avatar without those tools, untick "Build the avatar like an upload" under "Advanced".
+
+### A toggle is missing in the game
+
+The window's list shows what the avatar's menu holds in the scene. Not exported: an entry you unticked, one that is
+recognised as adult, and one whose effect is not converted (poses, emotes, movement, particles, audio). The full report
+counts them.
+
 ### The export contains every outfit at once
 
-Far more bones, meshes and PhysBones than the avatar shows in VRChat. The scene of a VRCFury avatar shows everything;
-the default look only exists once the FX animator has run. Keep "Apply the avatar's default toggles" on, and check
+Seen on an avatar in an s&box project: far more bones, meshes and PhysBones than it shows in VRChat. The scene of a VRCFury avatar shows everything;
+the default look only exists once the FX animator has run. Keep "Start in the default outfit" on, and check
 the report for the line `The FX controller '...' was played to its resting state`. If the line is missing, the
 avatar descriptor has no custom FX controller, and the scene is exported as it is.
 

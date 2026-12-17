@@ -1,0 +1,313 @@
+/// <summary>An object of the avatar that can be switched on and off.</summary>
+public sealed class VrcObjectDefinition
+{
+	/// <summary>The listed object it is under, -1 for none. Parents come first.</summary>
+	public int Parent { get; set; } = -1;
+
+	/// <summary>Whether it is on when the avatar loads.</summary>
+	public bool Active { get; set; } = true;
+}
+
+/// <summary>A mesh of the avatar, as something to show, hide and give other materials.</summary>
+public sealed class VrcRendererDefinition
+{
+	/// <summary>The object it is on or under, -1 when it is always there.</summary>
+	public int Object { get; set; } = -1;
+
+	public bool Enabled { get; set; } = true;
+
+	/// <summary>The avatar's material in each slot, -1 for a slot nothing is drawn with.</summary>
+	public List<int> Slots { get; set; } = new();
+
+	/// <summary>Its materials change at run time: they are made for this mesh alone.</summary>
+	public bool OwnMaterials { get; set; }
+}
+
+/// <summary>Where an animation or a constraint holds a bone against its parent, in the parent's space.</summary>
+public struct VrcBonePose
+{
+	public bool HasPosition;
+	public bool HasRotation;
+	public bool HasScale;
+
+	/// <summary>In the model's units, the parent at scale 1.</summary>
+	public Vector3 Position;
+
+	public Rotation Rotation;
+
+	/// <summary>1 is the size it was exported at.</summary>
+	public Vector3 Scale;
+}
+
+/// <summary>
+/// How an avatar is right now: what is on, how far each morph is, which materials are on and how they are changed, and
+/// which bones an animation holds. One for each player who wears it. What plays the avatar's expressions writes it, then
+/// <see cref="VrcAvatarRig"/> and <see cref="VrcAvatarLook"/> show it.
+/// </summary>
+public sealed class VrcAvatarState
+{
+	/// <summary>Each object's own switch. It is there only if those above it are on too: <see cref="IsActive"/>.</summary>
+	public readonly bool[] Objects;
+
+	public readonly bool[] RendererEnabled;
+
+	/// <summary>The weight of each morph, 1 for full, as the avatar's animations leave it.</summary>
+	public readonly float[] Morphs;
+
+	/// <summary>
+	/// What blinking, looking around and speaking add to each morph right now. The rig writes it anew every frame, so what
+	/// an animation holds is there again as soon as they let go of it.
+	/// </summary>
+	public readonly float[] FaceMorphs;
+
+	/// <summary>The weight a morph is shown at: a face that is already closed is not closed twice.</summary>
+	public float Morph( int index )
+	{
+		var still = Morphs[index];
+		var face = FaceMorphs[index];
+		return face == 0f ? still : (still + face).Clamp( MathF.Min( 0f, still ), MathF.Max( 1f, still ) );
+	}
+
+	/// <summary>The avatar's material in each slot of each mesh.</summary>
+	public readonly int[][] Slots;
+
+	/// <summary>The shader parameters changed on a mesh's materials, whole: a vector has its four numbers.</summary>
+	public readonly Dictionary<string, Vector4>[] MaterialValues;
+
+	/// <summary>The same for one of the materials a mesh can have: two slots of a mesh can each have their own colour changed.</summary>
+	public readonly Dictionary<(int Material, string Key), Vector4>[] SlotValues;
+
+	/// <summary>The bones an animation holds. Null until one does.</summary>
+	public VrcBonePose[] Bones;
+
+	/// <summary>
+	/// Switches of the avatar's PhysBones, contacts and constraints, by their place in the description: each starts as it was
+	/// exported. One whose object is off does not work either.
+	/// </summary>
+	public readonly bool[] PhysBones;
+	public readonly bool[] Contacts;
+	public readonly bool[] Constraints;
+
+	/// <summary>Each constraint's own weight, whether it is frozen to the world, and the weight of each of its sources.</summary>
+	public readonly float[] ConstraintWeights;
+	public readonly bool[] ConstraintFrozen;
+	public readonly float[][] ConstraintSources;
+
+	/// <summary>
+	/// What VRChat's tracking control gives to the animations: then the blinks and the looks, or the lip sync, leave their
+	/// morphs and their bones alone. Otherwise they come on top, in <see cref="FaceMorphs"/>.
+	/// </summary>
+	public bool EyesAnimated;
+	public bool MouthAnimated;
+
+	readonly VrcAvatarInfo _info;
+
+	public VrcAvatarState( VrcAvatarBody avatar )
+	{
+		_info = avatar.Info;
+		Objects = _info.Objects.Select( x => x.Active ).ToArray();
+		RendererEnabled = _info.Renderers.Select( x => x.Enabled ).ToArray();
+		Slots = _info.Renderers.Select( x => x.Slots.ToArray() ).ToArray();
+		MaterialValues = new Dictionary<string, Vector4>[Slots.Length];
+		SlotValues = new Dictionary<(int, string), Vector4>[Slots.Length];
+		PhysBones = _info.PhysBones.Select( x => x.Enabled ).ToArray();
+		Contacts = _info.Contacts.Select( x => x.Enabled ).ToArray();
+		Constraints = _info.Constraints.Select( x => x.Enabled ).ToArray();
+		ConstraintWeights = _info.Constraints.Select( x => x.Weight ).ToArray();
+		ConstraintFrozen = _info.Constraints.Select( x => x.Freeze ).ToArray();
+		ConstraintSources = _info.Constraints.Select( x => x.Sources.Select( y => y.Weight ).ToArray() ).ToArray();
+
+		Morphs = new float[avatar.MorphNames.Count];
+		FaceMorphs = new float[Morphs.Length];
+		for ( var i = 0; i < Morphs.Length && i < _info.MorphDefaults.Count; i++ ) Morphs[i] = _info.MorphDefaults[i];
+	}
+
+	/// <summary>Whether an object is on, and all those above it. -1 is always on.</summary>
+	public bool IsActive( int index )
+	{
+		while ( index >= 0 && index < Objects.Length )
+		{
+			if ( !Objects[index] ) return false;
+
+			// Parents come first: anything else would go round for ever
+			var parent = _info.Objects[index].Parent;
+			if ( parent >= index ) break;
+			index = parent;
+		}
+
+		return true;
+	}
+
+	public bool IsVisible( int renderer ) => renderer < 0 || renderer >= RendererEnabled.Length || (RendererEnabled[renderer] && IsActive( _info.Renderers[renderer].Object ));
+}
+
+/// <summary>
+/// Shows an avatar's state on its scene models: which meshes are drawn, with which materials, and their morphs. Only what
+/// changed is written.
+/// </summary>
+public sealed class VrcAvatarLook
+{
+	readonly VrcAvatarBody _avatar;
+	readonly SceneModel[] _models;
+	readonly bool[] _visible;
+	readonly float[] _morphs;
+
+	/// <summary>The avatar's material each slot was last given, and the copy of it when it is one.</summary>
+	readonly int[][] _slots;
+	readonly Material[][] _worn;
+
+	/// <summary>
+	/// The meshes of each model that belong to each of the avatar's. A model made at run time has no empty choice in its
+	/// body groups, so these are switched by hand.
+	/// </summary>
+	readonly ulong[][] _masks;
+
+	/// <summary>The copies made because a mesh's materials are changed, by mesh, slot and material.</summary>
+	readonly Dictionary<(int Renderer, int Slot, int Material, bool Outline), Material> _copies = new();
+
+	/// <summary>What was last written to each copy.</summary>
+	readonly Dictionary<Material, Dictionary<string, Vector4>> _written = new();
+
+	public VrcAvatarLook( VrcAvatarBody avatar, SceneModel[] models )
+	{
+		_avatar = avatar;
+		_models = models;
+		_visible = Enumerable.Repeat( true, avatar.Info.Renderers.Count ).ToArray();
+		_morphs = new float[avatar.MorphNames.Count];
+		_slots = avatar.Info.Renderers.Select( x => x.Slots.ToArray() ).ToArray();
+		_worn = _slots.Select( x => new Material[x.Length] ).ToArray();
+		_masks = models.Select( model =>
+		{
+			var masks = new ulong[_visible.Length];
+			foreach ( var part in model.Model.Parts.All )
+			{
+				for ( var r = 0; r < masks.Length; r++ )
+				{
+					if ( part.Name == VrcAvatarBody.GroupName( r ) && part.Choices.Count > 0 ) masks[r] |= part.Choices[0].Mask;
+				}
+			}
+
+			return masks;
+		} ).ToArray();
+	}
+
+	public bool IsVisible( int renderer ) => renderer < 0 || renderer >= _visible.Length || _visible[renderer];
+
+	public void Apply( VrcAvatarState state )
+	{
+		for ( var r = 0; r < _visible.Length; r++ )
+		{
+			var visible = state.IsVisible( r );
+			if ( visible != _visible[r] )
+			{
+				_visible[r] = visible;
+				for ( var p = 0; p < _models.Length; p++ )
+				{
+					var mask = _masks[p][r];
+					if ( mask == 0 ) continue;
+
+					_models[p].MeshGroupMask = visible ? _models[p].MeshGroupMask | mask : _models[p].MeshGroupMask & ~mask;
+				}
+			}
+
+			if ( visible && _avatar.Info.Renderers[r].OwnMaterials ) ApplyMaterials( state, r );
+		}
+
+		for ( var m = 0; m < _morphs.Length; m++ )
+		{
+			var weight = state.Morph( m );
+			if ( MathF.Abs( weight - _morphs[m] ) < 0.0005f ) continue;
+
+			_morphs[m] = weight;
+			for ( var p = 0; p < _models.Length; p++ )
+			{
+				var index = _avatar.Parts[p].Morphs[m];
+				if ( index >= 0 ) _models[p].Morphs.Set( index, weight, 0f );
+			}
+		}
+	}
+
+	void ApplyMaterials( VrcAvatarState state, int renderer )
+	{
+		var values = state.MaterialValues[renderer];
+		var slotValues = state.SlotValues[renderer];
+		var slots = state.Slots[renderer];
+
+		for ( var s = 0; s < slots.Length; s++ )
+		{
+			var wanted = slots[s];
+			if ( wanted < 0 || wanted >= _avatar.Materials.Count ) continue;
+
+			var material = _avatar.Materials[wanted];
+			var outline = wanted < _avatar.Outlines.Count ? _avatar.Outlines[wanted] : null;
+			var changed = values is { Count: > 0 };
+			if ( !changed && slotValues is not null )
+			{
+				foreach ( var (key, _) in slotValues ) changed |= key.Material == wanted;
+			}
+
+			if ( changed )
+			{
+				material = Change( material, renderer, s, wanted, false, values, slotValues );
+				if ( outline is not null ) outline = Change( outline, renderer, s, wanted, true, values, slotValues );
+			}
+
+			if ( wanted == _slots[renderer][s] && (changed ? material : null) == _worn[renderer][s] ) continue;
+
+			_slots[renderer][s] = wanted;
+			_worn[renderer][s] = changed ? material : null;
+			foreach ( var part in _avatar.Parts )
+			{
+				foreach ( var slot in part.Slots )
+				{
+					if ( slot.Renderer == renderer && slot.Slot == s ) _models[IndexOf( part )].SetMaterialOverride( slot.Outline ? outline : material, VrcAvatarBody.SlotAttribute, slot.Number );
+				}
+			}
+		}
+	}
+
+	/// <summary>The slot's own copy of a material, with the values the avatar's state gives it.</summary>
+	Material Change( Material material, int renderer, int s, int wanted, bool outline, Dictionary<string, Vector4> values, Dictionary<(int Material, string Key), Vector4> slotValues )
+	{
+		if ( !_copies.TryGetValue( (renderer, s, wanted, outline), out var copy ) )
+		{
+			copy = material.CreateCopy();
+			_copies[(renderer, s, wanted, outline)] = copy;
+			_written[copy] = new();
+		}
+
+		var written = _written[copy];
+		if ( values is not null )
+		{
+			foreach ( var (key, value) in values ) Write( wanted, copy, written, key, value );
+		}
+
+		if ( slotValues is not null )
+		{
+			foreach ( var (key, value) in slotValues )
+			{
+				if ( key.Material == wanted ) Write( wanted, copy, written, key.Key, value );
+			}
+		}
+
+		return copy;
+	}
+
+	void Write( int number, Material material, Dictionary<string, Vector4> written, string key, Vector4 value )
+	{
+		if ( written.TryGetValue( key, out var last ) && last == value ) return;
+
+		written[key] = value;
+		_avatar.SetMaterialValue( number, material, key, value );
+	}
+
+	int IndexOf( VrcAvatarBody.Part part )
+	{
+		for ( var i = 0; i < _avatar.Parts.Count; i++ )
+		{
+			if ( _avatar.Parts[i] == part ) return i;
+		}
+
+		return 0;
+	}
+}

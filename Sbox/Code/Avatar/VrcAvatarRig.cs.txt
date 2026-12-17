@@ -1,8 +1,42 @@
 /// <summary>
+/// What a game tells a worn avatar each frame.
+/// </summary>
+public struct VrcAvatarFrame
+{
+	/// <summary>Collapse the head: for the player who looks out of it.</summary>
+	public bool HideHead;
+
+	/// <summary>The body is hidden from its own player's camera, so the avatar is too.</summary>
+	public bool Viewer;
+
+	/// <summary>Let the PhysBones swing.</summary>
+	public bool PhysBones;
+
+	/// <summary>It is our own player's avatar: the parameters that are synced come from here.</summary>
+	public bool Own;
+
+	/// <summary>Our player is in VR, for what only applies there.</summary>
+	public bool InVR;
+
+	/// <summary>The hips stay on the seat and the eyes come where they come, instead of the other way round.</summary>
+	public bool OnSeat;
+
+	/// <summary>Which way the player looks, for the eyes.</summary>
+	public Vector3 Look;
+
+	/// <summary>Where the faces around are, for the eyes to meet them. This player's own may be among them.</summary>
+	public List<Vector3> Faces;
+
+	/// <summary>Everyone's contacts as they were last frame: their hands push the PhysBones.</summary>
+	public List<VrcContacts> Around;
+}
+
+/// <summary>
 /// A VRChat avatar worn by a player. The player's own body stays what the game animates and what the VR code poses - it
 /// is only hidden - and every frame the avatar's skeleton is put on it: each humanoid bone turns like the body's bone of
-/// the same role, the arms are then bent so the hands land on the body's hands, the eyes are held on the body's eyes,
-/// and the PhysBones swing from there.
+/// the same role, the eyes are held on the body's eyes, the arms and the legs are then bent so the hands land on the
+/// body's hands and the feet stand where the body's do. The rest of the avatar follows from there: see
+/// <see cref="VrcAvatarPose"/>.
 ///
 /// The avatar is drawn by scene models of its own, not by renderer components: the engine animates a component every
 /// frame, to its rest pose for a model without a graph, and our pose would then hold only as long as it is written last.
@@ -82,6 +116,13 @@ public sealed class VrcAvatarRig
 
 	const float HiddenScale = 0.001f;
 
+	static readonly List<VrcContacts> NoContacts = new();
+
+	/// <summary>
+	/// How much longer an arm may get to reach the body's hand, and what that hand holds. Shorter arms stop short of it.
+	/// </summary>
+	const float ArmStretch = 1.2f;
+
 	public readonly VrcAvatarBody Avatar;
 	public readonly VrcAvatarInfo Definition;
 	public readonly SkinnedModelRenderer Body;
@@ -89,11 +130,28 @@ public sealed class VrcAvatarRig
 	/// <summary>The scene model of each of the avatar's parts.</summary>
 	public readonly SceneModel[] SceneModels;
 
+	/// <summary>How the avatar is right now, and what puts that on the scene models.</summary>
+	public readonly VrcAvatarState State;
+	public readonly VrcAvatarLook Look;
+
+	/// <summary>The avatar's parameters, which its menu and the player's hands set.</summary>
+	public readonly VrcAvatarParameters Parameters;
+
+	/// <summary>Where every bone is.</summary>
+	public readonly VrcAvatarPose Pose;
+
+	/// <summary>The face between the expressions.</summary>
+	public readonly VrcFace Face;
+
+	/// <summary>What of it touches and feels.</summary>
+	public readonly VrcContacts Contacts;
+
+	// The parameters a PhysBone sets: is it held, is it posed, and how it is bent
+	readonly (VrcPhysBoneChain Chain, int Grabbed, int Posed, int Angle, int Stretch, int Squish)[] _told;
+	readonly VrcPhysBoneChain[] _chains;
+	readonly VrcPhysBoneChain.Shape[] _hands = new VrcPhysBoneChain.Shape[48];
+
 	readonly int _boneCount;
-	readonly int[] _parents;
-	readonly Transform[] _bindModel;
-	readonly Transform[] _bindLocal;
-	readonly Transform[] _world;
 
 	/// <summary>The body's bone each avatar bone follows, -1 for the bones only the avatar has.</summary>
 	readonly int[] _source;
@@ -101,18 +159,11 @@ public sealed class VrcAvatarRig
 	/// <summary>What turns the body bone's rotation into the avatar bone's.</summary>
 	readonly Rotation[] _offset;
 
-	/// <summary>This frame's world rotation of the bones that follow the body.</summary>
-	readonly Rotation[] _target;
-
-	readonly bool[] _inChain;
-	readonly bool[] _underHead;
-	readonly List<VrcPhysBoneChain>[] _chainsAt;
-	readonly List<VrcPhysBoneChain> _chains = new();
-
 	readonly int _hips = -1;
 	readonly int _head = -1;
 	readonly int _bodyHead = -1;
-	readonly Arm[] _arms;
+	readonly Limb[] _arms;
+	readonly Limb[] _legs;
 
 	/// <summary>The avatar's size on the body: its eyes come to the height of the body's.</summary>
 	readonly float _scale = 1f;
@@ -120,25 +171,36 @@ public sealed class VrcAvatarRig
 	readonly Vector3 _avatarEyeInHead;
 	readonly Vector3 _bodyEyeInHead;
 
-	readonly int[] _visemeMorphs;
-	readonly float[] _visemeWeights;
-	readonly int _blinkMorph = -1;
-	TimeUntil _nextBlink;
-	TimeSince _blinkStarted = 10f;
-	Voice _voice;
+	// What the player who looks out of the head does not see: how much each bone shrinks, and towards which one
+	readonly int[] _chopTowards;
+	readonly float[] _chop;
+	readonly int[] _chopBones;
 
 	readonly List<SkinnedModelRenderer> _hidden = new();
 	TimeSince _hiddenListed = 10f;
 	bool _simulated;
 	bool _viewer;
+	Vector3 _lastBody;
 
-	struct Arm
+	/// <summary>An arm or a leg.</summary>
+	struct Limb
 	{
 		public int Upper;
 		public int Lower;
-		public int Hand;
-		public int BodyHand;
+		public int End;
+
+		/// <summary>The body's bones: the hand or the ankle, the leg's top and its knee.</summary>
+		public int BodyEnd;
+		public int BodyUpper;
+		public int BodyLower;
+
+		/// <summary>How high the ankle is above the ground at rest, the avatar's and the body's.</summary>
+		public float Sole;
+		public float BodySole;
 	}
+
+	/// <summary>Everyone's avatar of this scene can see where the faces are.</summary>
+	public Vector3 EyePosition { get; private set; }
 
 	public bool IsValid => Body.IsValid() && SceneModels.All( x => x.IsValid() );
 
@@ -153,29 +215,17 @@ public sealed class VrcAvatarRig
 		var bodyModel = body.Model;
 
 		SceneModels = avatar.Parts.Select( x => new SceneModel( body.Scene.SceneWorld, x.Model, body.WorldTransform ) ).ToArray();
+		State = new VrcAvatarState( avatar );
+		Look = new VrcAvatarLook( avatar, SceneModels );
+		Parameters = new VrcAvatarParameters( avatar.Info.Parameters );
 
 		_boneCount = avatar.BoneCount;
-		_parents = new int[_boneCount];
-		_bindModel = new Transform[_boneCount];
-		_bindLocal = new Transform[_boneCount];
-		_world = new Transform[_boneCount];
 		_source = new int[_boneCount];
 		_offset = new Rotation[_boneCount];
-		_target = new Rotation[_boneCount];
-		_inChain = new bool[_boneCount];
-		_underHead = new bool[_boneCount];
-		_chainsAt = new List<VrcPhysBoneChain>[_boneCount];
+		for ( var i = 0; i < _boneCount; i++ ) _source[i] = -1;
 
-		// The bones come parents first, each with where it is in the model at rest
-		for ( var i = 0; i < _boneCount; i++ )
-		{
-			_parents[i] = avatar.Parents[i];
-			_bindModel[i] = avatar.Bind[i];
-			_bindLocal[i] = _parents[i] < 0 ? _bindModel[i] : _bindModel[_parents[i]].ToLocal( _bindModel[i] );
-			_source[i] = -1;
-			_world[i] = body.WorldTransform.ToWorld( _bindModel[i] );
-		}
-
+		var parents = avatar.Parents;
+		var bindModel = avatar.Bind;
 		var bodyBind = bodyModel.Bones.AllBones.Select( x => x.LocalTransform.WithScale( 1f ) ).ToArray();
 
 		// Which avatar bone follows which body bone
@@ -207,18 +257,18 @@ public sealed class VrcAvatarRig
 			var role = humanoid[prefix.Length..];
 
 			_source[avatarBone] = bodyBone;
-			_offset[avatarBone] = bodyBind[bodyBone].Rotation.Inverse * _bindModel[avatarBone].Rotation;
+			_offset[avatarBone] = bodyBind[bodyBone].Rotation.Inverse * bindModel[avatarBone].Rotation;
 
 			Vector3 avatarAim, bodyAim;
 			if ( PointsAt.TryGetValue( role, out var next ) && avatarOf.TryGetValue( prefix + next, out var avatarNext ) )
 			{
-				avatarAim = _bindModel[avatarNext].Position - _bindModel[avatarBone].Position;
+				avatarAim = bindModel[avatarNext].Position - bindModel[avatarBone].Position;
 				bodyAim = bodyBind[bodyOf[prefix + next]].Position - bodyBind[bodyBone].Position;
 			}
-			else if ( role.EndsWith( "Distal" ) && _parents[avatarBone] >= 0 && bodyModel.Bones.AllBones[bodyBone].Parent is { } bodyParent )
+			else if ( role.EndsWith( "Distal" ) && parents[avatarBone] >= 0 && bodyModel.Bones.AllBones[bodyBone].Parent is { } bodyParent )
 			{
 				// A finger's last bone carries on the way the one before it points
-				avatarAim = _bindModel[avatarBone].Position - _bindModel[_parents[avatarBone]].Position;
+				avatarAim = bindModel[avatarBone].Position - bindModel[parents[avatarBone]].Position;
 				bodyAim = bodyBind[bodyBone].Position - bodyBind[bodyParent.Index].Position;
 			}
 			else
@@ -232,35 +282,60 @@ public sealed class VrcAvatarRig
 			// forward for the rest
 			var avatarRoll = Vector3.Forward;
 			var bodyRoll = Vector3.Forward;
-			if ( role == "Foot" || role.StartsWith( "Thumb" ) )
+			if ( role == "Foot" )
+			{
+				// Only which way it points: how steep a foot is at rest is the shoe's, a heel stays a heel
+				avatarAim = avatarAim.WithZ( 0f );
+				bodyAim = bodyAim.WithZ( 0f );
+				avatarRoll = bodyRoll = Vector3.Up;
+				if ( avatarAim.Length < 0.01f || bodyAim.Length < 0.01f ) continue;
+			}
+			else if ( role.StartsWith( "Thumb" ) )
 			{
 				avatarRoll = bodyRoll = Vector3.Up;
 			}
 			else if ( role == "Hand" && avatarOf.TryGetValue( prefix + "IndexProximal", out var avatarIndex ) && avatarOf.TryGetValue( prefix + "LittleProximal", out var avatarLittle ) )
 			{
-				avatarRoll = _bindModel[avatarIndex].Position - _bindModel[avatarLittle].Position;
+				avatarRoll = bindModel[avatarIndex].Position - bindModel[avatarLittle].Position;
 				bodyRoll = bodyBind[bodyOf[prefix + "IndexProximal"]].Position - bodyBind[bodyOf[prefix + "LittleProximal"]].Position;
 			}
 
 			if ( !Frame( avatarAim, avatarRoll, out var avatarFrame ) || !Frame( bodyAim, bodyRoll, out var bodyFrame ) ) continue;
 
-			_offset[avatarBone] = bodyBind[bodyBone].Rotation.Inverse * bodyFrame * avatarFrame.Inverse * _bindModel[avatarBone].Rotation;
+			_offset[avatarBone] = bodyBind[bodyBone].Rotation.Inverse * bodyFrame * avatarFrame.Inverse * bindModel[avatarBone].Rotation;
 		}
 
 		_hips = avatarOf.TryGetValue( "Hips", out var hipsBone ) ? hipsBone : -1;
 		_head = avatarOf.TryGetValue( "Head", out var head ) ? head : -1;
 		_bodyHead = BoneIndex( bodyModel, "head" );
 
-		var arms = new List<Arm>();
-		foreach ( var prefix in new[] { "Left", "Right" } )
-		{
-			if ( !avatarOf.TryGetValue( prefix + "UpperArm", out var upper ) ) continue;
-			if ( !avatarOf.TryGetValue( prefix + "LowerArm", out var lower ) ) continue;
-			if ( !avatarOf.TryGetValue( prefix + "Hand", out var hand ) ) continue;
-			arms.Add( new Arm { Upper = upper, Lower = lower, Hand = hand, BodyHand = bodyOf[prefix + "Hand"] } );
-		}
+		_arms = Limbs( "UpperArm", "LowerArm", "Hand" );
+		_legs = Limbs( "UpperLeg", "LowerLeg", "Foot" );
 
-		_arms = arms.ToArray();
+		Limb[] Limbs( string upperRole, string lowerRole, string endRole )
+		{
+			var limbs = new List<Limb>();
+			foreach ( var prefix in new[] { "Left", "Right" } )
+			{
+				if ( !avatarOf.TryGetValue( prefix + upperRole, out var upper ) ) continue;
+				if ( !avatarOf.TryGetValue( prefix + lowerRole, out var lower ) ) continue;
+				if ( !avatarOf.TryGetValue( prefix + endRole, out var end ) ) continue;
+
+				limbs.Add( new Limb
+				{
+					Upper = upper,
+					Lower = lower,
+					End = end,
+					BodyEnd = bodyOf[prefix + endRole],
+					BodyUpper = bodyOf[prefix + upperRole],
+					BodyLower = bodyOf[prefix + lowerRole],
+					Sole = MathF.Max( 0f, bindModel[end].Position.z ),
+					BodySole = MathF.Max( 0f, bodyBind[bodyOf[prefix + endRole]].Position.z ),
+				} );
+			}
+
+			return limbs.ToArray();
+		}
 
 		// The avatar's eyes come to where the body's are
 		var bodyEye = new Vector3( 3.5f, 0f, 64f );
@@ -269,25 +344,38 @@ public sealed class VrcAvatarRig
 		if ( eyeLeft >= 0 && eyeRight >= 0 ) bodyEye = (bodyBind[eyeLeft].Position + bodyBind[eyeRight].Position) * 0.5f;
 
 		var avatarEye = definition.ViewPosition;
-		if ( avatarEye.z < 1f && _head >= 0 ) avatarEye = _bindModel[_head].Position + new Vector3( 3f, 0f, 3f );
+		if ( avatarEye.z < 1f && _head >= 0 ) avatarEye = bindModel[_head].Position + new Vector3( 3f, 0f, 3f );
 		if ( avatarEye.z > 1f ) _scale = (bodyEye.z / avatarEye.z).Clamp( 0.05f, 20f );
 
-		if ( _head >= 0 ) _avatarEyeInHead = _bindModel[_head].PointToLocal( avatarEye );
+		if ( _head >= 0 ) _avatarEyeInHead = bindModel[_head].PointToLocal( avatarEye );
 		if ( _bodyHead >= 0 ) _bodyEyeInHead = bodyBind[_bodyHead].PointToLocal( bodyEye );
 
-		if ( _head >= 0 )
+		Pose = new VrcAvatarPose( avatar, _source.Select( x => x >= 0 ).ToArray() ) { Hips = _hips };
+		Face = new VrcFace( avatar, Parameters, _head, _avatarEyeInHead );
+		Contacts = new VrcContacts( this );
+		_lastBody = body.WorldPosition;
+
+		_chains = new VrcPhysBoneChain[definition.PhysBones.Count];
+		foreach ( var chain in Pose.Chains ) _chains[chain.Number] = chain;
+		_told = Pose.Chains.Where( x => !string.IsNullOrEmpty( x.Definition.Parameter ) ).Select( x =>
 		{
-			_underHead[_head] = true;
-			for ( var i = _head + 1; i < _boneCount; i++ ) _underHead[i] = _parents[i] >= 0 && _underHead[_parents[i]];
+			int Find( string end ) => Parameters.IndexOf( x.Definition.Parameter + end );
+			return (x, Find( "_IsGrabbed" ), Find( "_IsPosed" ), Find( "_Angle" ), Find( "_Stretch" ), Find( "_Squish" ));
+		} ).ToArray();
+
+		// Everything under the head, and what VRCHeadChop names
+		_chop = new float[_boneCount];
+		_chopTowards = new int[_boneCount];
+		var chopped = new bool[_boneCount];
+		if ( _head >= 0 ) chopped[_head] = true;
+		foreach ( var chop in definition.HeadChop )
+		{
+			var bone = model.BoneIndex( chop.Bone );
+			if ( bone >= 0 ) chopped[bone] = true;
 		}
 
-		BuildPhysBones( model );
-
-		// Lip sync and blinking
-		_visemeMorphs = (definition.Visemes ?? new()).Select( model.MorphIndex ).ToArray();
-		_visemeWeights = new float[_visemeMorphs.Length];
-		_blinkMorph = model.MorphIndex( definition.BlinkMorph );
-		_nextBlink = Game.Random.Float( 1f, 4f );
+		for ( var i = 0; i < _boneCount; i++ ) chopped[i] |= parents[i] >= 0 && chopped[parents[i]];
+		_chopBones = Enumerable.Range( 0, _boneCount ).Where( x => chopped[x] ).ToArray();
 	}
 
 	static int BoneIndex( Model model, string name )
@@ -310,128 +398,86 @@ public sealed class VrcAvatarRig
 		return true;
 	}
 
-	void BuildPhysBones( VrcAvatarBody model )
-	{
-		if ( Definition.PhysBones is null ) return;
-
-		// A bone that follows the body is never left to a PhysBone
-		var taken = new HashSet<int>( Enumerable.Range( 0, _boneCount ).Where( x => _source[x] >= 0 ) );
-		var colliders = Definition.Colliders ?? new();
-
-		foreach ( var definition in Definition.PhysBones )
-		{
-			var root = model.BoneIndex( definition.Root );
-			if ( root < 0 || _source[root] >= 0 ) continue;
-
-			var chain = new VrcPhysBoneChain( definition, _parents, _bindLocal, _bindModel, model.BoneIndex, taken );
-			if ( !chain.IsValid ) continue;
-
-			foreach ( var index in definition.Colliders ?? new() )
-			{
-				if ( index < 0 || index >= colliders.Count ) continue;
-
-				var collider = colliders[index];
-				var bone = model.BoneIndex( collider.Bone );
-				if ( bone < 0 ) continue;
-
-				// Kept in the bone's own space: the exporter writes them in the model's
-				var axis = collider.Axis.Length > 0.001f ? collider.Axis.Normal : Vector3.Up;
-				chain.AddCollider( new VrcPhysBoneChain.Collider
-				{
-					Bone = bone,
-					Shape = collider.Shape switch { "Capsule" => 1, "Plane" => 2, _ => 0 },
-					Radius = collider.Radius,
-					HalfLength = MathF.Max( 0f, collider.Height * 0.5f - collider.Radius ),
-					Position = _bindModel[bone].PointToLocal( collider.Position ),
-					Axis = _bindModel[bone].Rotation.Inverse * axis,
-					Inside = collider.InsideBounds,
-				} );
-			}
-
-			foreach ( var bone in chain.Bones )
-			{
-				if ( bone != chain.Root ) _inChain[bone] = true;
-			}
-
-			(_chainsAt[chain.Root] ??= new()).Add( chain );
-			_chains.Add( chain );
-		}
-	}
-
 	/// <summary>
 	/// Puts the avatar on the body as it is this frame.
 	/// </summary>
-	/// <param name="hideHead">Collapse the head: for the player who looks out of it.</param>
-	/// <param name="viewer">The body is hidden from its own player's camera, so the avatar is too.</param>
-	/// <param name="physBones">Let the PhysBones swing.</param>
-	public void Update( bool hideHead, bool viewer, bool physBones )
+	public void Update( in VrcAvatarFrame frame )
 	{
 		var bodyModel = Body.SceneModel;
 		if ( !bodyModel.IsValid() || !IsValid ) return;
 
 		HideBody();
-		if ( viewer != _viewer )
+		if ( frame.Viewer != _viewer )
 		{
-			_viewer = viewer;
-			foreach ( var sceneModel in SceneModels ) sceneModel.Tags.Set( "viewer", viewer );
+			_viewer = frame.Viewer;
+			foreach ( var sceneModel in SceneModels ) sceneModel.Tags.Set( "viewer", frame.Viewer );
 		}
 
 		var bodyTransform = Body.WorldTransform;
 		var scale = bodyTransform.Scale.x * _scale;
 		var root = new Transform( bodyTransform.Position, bodyTransform.Rotation, scale );
 
+		Pose.Begin( root, State );
+
 		// The body's bones this frame, turned into the avatar's
 		for ( var i = 0; i < _boneCount; i++ )
 		{
 			if ( _source[i] < 0 ) continue;
-			_target[i] = bodyModel.GetBoneWorldTransform( _source[i] ).Rotation * _offset[i];
+			Pose.Target[i] = bodyModel.GetBoneWorldTransform( _source[i] ).Rotation * _offset[i];
 		}
 
-		var hips = _hips >= 0 ? bodyModel.GetBoneWorldTransform( _source[_hips] ).Position : root.Position;
-		Pose( root, hips, false, default );
+		Pose.HipsPosition = _hips >= 0 ? bodyModel.GetBoneWorldTransform( _source[_hips] ).Position : root.Position;
+		Pose.PoseBody();
 
 		// Hold the avatar's eyes on the body's: its own proportions would put them elsewhere
 		if ( _head >= 0 && _bodyHead >= 0 )
 		{
 			var bodyHead = bodyModel.GetBoneWorldTransform( _bodyHead );
 			var wanted = bodyHead.Position + bodyHead.Rotation * (_bodyEyeInHead * bodyTransform.Scale.x);
-			var eye = _world[_head].Position + _world[_head].Rotation * (_avatarEyeInHead * scale);
-			var shift = wanted - eye;
-			hips += shift;
+			var eye = Pose.World[_head].Position + Pose.World[_head].Rotation * (_avatarEyeInHead * scale);
+			var shift = frame.OnSeat ? Vector3.Zero : wanted - eye;
+			Pose.HipsPosition += shift;
 
 			foreach ( var arm in _arms )
 			{
-				Reach( arm, shift, bodyModel.GetBoneWorldTransform( arm.BodyHand ).Position );
+				Reach( arm, shift, bodyModel.GetBoneWorldTransform( arm.BodyEnd ).Position, Pose.World[arm.Upper].Rotation.Up, ArmStretch );
 			}
+
+			foreach ( var leg in _legs ) Stand( leg, shift, bodyModel, bodyTransform );
+			Pose.PoseBody();
 		}
 
+		EyePosition = Face.EyesOf( Pose );
+		Face.Update( Pose, State, Body, frame.Look, frame.Faces );
+
 		var camera = Body.Scene.Camera;
-		var simulate = physBones && _chains.Count > 0 && (!camera.IsValid() || camera.WorldPosition.Distance( root.Position ) < PhysBoneDistance);
+		var simulate = frame.PhysBones && Pose.Chains.Count > 0 && (!camera.IsValid() || camera.WorldPosition.Distance( root.Position ) < PhysBoneDistance);
 		if ( simulate != _simulated )
 		{
-			foreach ( var chain in _chains ) chain.Reset();
+			Pose.ResetChains();
 			_simulated = simulate;
 		}
 
-		// Once for the colliders to know where every bone is, then again with the chains swinging
-		if ( simulate ) Pose( root, hips, false, default );
-		Pose( root, hips, simulate, bodyTransform.Rotation.Up );
-
-		if ( hideHead && _head >= 0 )
+		var hands = 0;
+		if ( simulate )
 		{
-			var at = _world[_head].Position;
-			for ( var i = _head; i < _boneCount; i++ )
+			Contacts.AddHands( _hands, ref hands, true );
+			foreach ( var other in frame.Around ?? NoContacts )
 			{
-				if ( _underHead[i] ) _world[i] = new Transform( at, _world[i].Rotation, HiddenScale );
+				if ( other != Contacts && other.IsNear( root.Position, 100f * MathF.Max( 1f, scale ) ) ) other.AddHands( _hands, ref hands, false );
 			}
 		}
 
+		var travelled = root.Position - _lastBody;
+		_lastBody = root.Position;
+		Pose.PoseAll( State, simulate, Vector3.Up, travelled, Time.Delta, _hands, hands );
+		Tell( frame.Own );
+
+		if ( frame.HideHead ) HideHead( frame.InVR );
+
 		// Nothing animates a scene model of our own, so it is also ours to say where it is for the culling
 		var bounds = BBox.FromPositionAndSize( root.Position, 8f * scale );
-		for ( var i = 0; i < _boneCount; i++ )
-		{
-			if ( !hideHead || !_underHead[i] ) bounds = bounds.AddPoint( _world[i].Position );
-		}
+		for ( var i = 0; i < _boneCount; i++ ) bounds = bounds.AddPoint( Pose.World[i].Position );
 
 		bounds = bounds.Grow( 10f * scale );
 
@@ -440,43 +486,122 @@ public sealed class VrcAvatarRig
 			var sceneModel = SceneModels[p];
 			var bones = Avatar.Parts[p].Bones;
 			sceneModel.Transform = root;
-			for ( var i = 0; i < bones.Length; i++ ) sceneModel.SetBoneWorldTransform( i, _world[bones[i]] );
+			for ( var i = 0; i < bones.Length; i++ ) sceneModel.SetBoneWorldTransform( i, Pose.World[bones[i]] );
 			sceneModel.Bounds = bounds;
 		}
 
-		UpdateFace();
+		Look.Apply( State );
 	}
 
+	/// <summary>One of its PhysBones by its place in the description, nothing when there is none that swings.</summary>
+	public VrcPhysBoneChain Chain( int number ) => number >= 0 && number < _chains.Length ? _chains[number] : null;
+
+	public bool IsNear( Vector3 point, float distance ) => Contacts.IsNear( point, distance ) || (Pose.Root.Position - point).Length < distance + 70f * Pose.Root.Scale.x;
+
 	/// <summary>
-	/// Every bone's world transform from its parent's, the body's rotations and, when they are simulated, the PhysBones.
+	/// Tells the avatar's parameters what its PhysBones do. The synced ones come from the player who wears it.
 	/// </summary>
-	void Pose( Transform root, Vector3 hips, bool simulate, Vector3 up )
+	void Tell( bool own )
 	{
-		var delta = Time.Delta;
-
-		for ( var i = 0; i < _boneCount; i++ )
+		foreach ( var told in _told )
 		{
-			if ( simulate && _inChain[i] ) continue;
+			told.Chain.Measure( out var angle, out var stretch, out var squish );
+			Set( told.Grabbed, told.Chain.Grabbed >= 0 ? 1f : 0f );
+			Set( told.Posed, told.Chain.IsPosed ? 1f : 0f );
+			Set( told.Angle, angle );
+			Set( told.Stretch, stretch );
+			Set( told.Squish, squish );
+		}
 
-			var parent = _parents[i] < 0 ? root : _world[_parents[i]];
-			var position = i == _hips ? hips : parent.PointToWorld( _bindLocal[i].Position );
-			var rotation = _source[i] >= 0 ? _target[i] : parent.Rotation * _bindLocal[i].Rotation;
-			_world[i] = new Transform( position, rotation, root.Scale );
-
-			if ( !simulate || _chainsAt[i] is not { } chains ) continue;
-
-			foreach ( var chain in chains ) chain.Step( _world[i], _bindLocal, _world, up, delta );
+		void Set( int parameter, float value )
+		{
+			if ( parameter >= 0 && (own || !Parameters.Definitions[parameter].Synced) ) Parameters.Set( parameter, value );
 		}
 	}
 
 	/// <summary>
-	/// Bends an arm so the hand comes to the body's hand, the elbow staying on the side the body's arm has it.
+	/// Shrinks the head into itself for the player who looks out of it. VRCHeadChop says what else goes, and what under the
+	/// head stays.
 	/// </summary>
-	void Reach( in Arm arm, Vector3 shift, Vector3 target )
+	void HideHead( bool vr )
 	{
-		var shoulder = _world[arm.Upper].Position + shift;
-		var elbow = _world[arm.Lower].Position + shift;
-		var hand = _world[arm.Hand].Position + shift;
+		foreach ( var i in _chopBones )
+		{
+			// What hangs from a bone shrinks with it, towards it
+			var parent = Pose.Parents[i];
+			_chop[i] = parent >= 0 ? _chop[parent] : 1f;
+			_chopTowards[i] = parent >= 0 ? _chopTowards[parent] : i;
+			if ( parent >= 0 && Array.BinarySearch( _chopBones, parent ) < 0 ) _chop[i] = 1f;
+			if ( i == _head )
+			{
+				_chop[i] = HiddenScale;
+				_chopTowards[i] = i;
+			}
+
+			foreach ( var chop in Definition.HeadChop )
+			{
+				if ( Avatar.BoneIndex( chop.Bone ) != i || !State.IsActive( chop.Object ) ) continue;
+				if ( chop.When == "VrOnly" && !vr || chop.When == "NonVrOnly" && vr ) continue;
+
+				_chop[i] = VrcUnitySpace.Safe( chop.Scale, HiddenScale, 1f, 1f );
+				_chopTowards[i] = i;
+			}
+		}
+
+		// The last ones first: a bone shrinks towards where another one still is
+		for ( var k = _chopBones.Length - 1; k >= 0; k-- )
+		{
+			var i = _chopBones[k];
+			var factor = _chop[i];
+			if ( factor >= 1f ) continue;
+
+			var bone = Pose.World[i];
+			var towards = Pose.World[_chopTowards[i]].Position;
+			Pose.World[i] = new Transform( towards + (bone.Position - towards) * factor, bone.Rotation, bone.Scale * factor );
+		}
+	}
+
+	/// <summary>
+	/// Puts a foot where the body's stands, on its own sole: the ankle is not as high on every avatar, and legs of another
+	/// length would leave the feet in the air or in the ground.
+	/// </summary>
+	void Stand( in Limb leg, Vector3 shift, SceneModel bodyModel, in Transform body )
+	{
+		var ankle = bodyModel.GetBoneWorldTransform( leg.BodyEnd ).Position;
+
+		// The sole is under the ankle as the foot is turned
+		var up = Pose.Target[leg.End] * Pose.BindModel[leg.End].Rotation.Inverse * Vector3.Up;
+		var target = ankle + up * (leg.Sole * Pose.Root.Scale.x - leg.BodySole * body.Scale.x);
+
+		var hip = Pose.World[leg.Upper].Position + shift;
+		var longest = ((Pose.World[leg.Lower].Position - Pose.World[leg.Upper].Position).Length + (Pose.World[leg.End].Position - Pose.World[leg.Lower].Position).Length) * 0.999f;
+		var toward = target - hip;
+		if ( toward.Length > longest )
+		{
+			// Too long a step for this leg: a shorter one, at the same height
+			var down = body.Rotation.Down;
+			var depth = Vector3.Dot( toward, down );
+			var aside = toward - down * depth;
+			depth = depth.Clamp( -longest, longest );
+			var room = MathF.Sqrt( MathF.Max( 0f, longest * longest - depth * depth ) );
+			if ( aside.Length > room ) aside = aside.Normal * room;
+			target = hip + down * depth + aside;
+		}
+
+		// A straight leg bends to the front
+		Reach( leg, shift, target, body.Rotation.Forward, 1f );
+	}
+
+	/// <summary>
+	/// Bends a limb so its end comes to a place, the elbow or the knee staying on the side the body has it.
+	/// <paramref name="stretch"/> is how much longer it may get when it is too short, 1 for not at all.
+	/// </summary>
+	void Reach( in Limb limb, Vector3 shift, Vector3 target, Vector3 side, float stretch )
+	{
+		var world = Pose.World;
+		var shoulder = world[limb.Upper].Position + shift;
+		var elbow = world[limb.Lower].Position + shift;
+		var hand = world[limb.End].Position + shift;
 
 		var upperLength = (elbow - shoulder).Length;
 		var lowerLength = (hand - elbow).Length;
@@ -486,15 +611,28 @@ public sealed class VrcAvatarRig
 
 		var along = reach / distance;
 		var longest = upperLength + lowerLength;
+		if ( distance > longest * 0.999f && stretch > 1f )
+		{
+			stretch = MathF.Min( stretch, distance / (longest * 0.999f) );
+			Pose.Lengthen( limb.Lower, stretch );
+			Pose.Lengthen( limb.End, stretch );
+			upperLength *= stretch;
+			lowerLength *= stretch;
+			longest *= stretch;
+		}
+
 		distance = distance.Clamp( MathF.Abs( upperLength - lowerLength ) + longest * 0.02f, longest * 0.999f );
 
 		var toElbow = (upperLength * upperLength - lowerLength * lowerLength + distance * distance) / (2f * distance);
 		var out_ = MathF.Sqrt( MathF.Max( 0f, upperLength * upperLength - toElbow * toElbow ) );
 
+		// Which side it bends to is the one it is bent to, against the line from its start to its end
+		var line = (hand - shoulder).Normal;
 		var bend = elbow - shoulder;
+		bend -= line * Vector3.Dot( bend, line );
+		bend = Rotation.FromToRotation( line, along ) * bend + side * (longest * 0.02f);
 		bend -= along * Vector3.Dot( bend, along );
-		if ( bend.Length < 0.01f ) bend = Vector3.Cross( along, _world[arm.Upper].Rotation.Up );
-		if ( bend.Length < 0.01f ) return;
+		if ( bend.Length < 0.001f ) return;
 
 		var newElbow = shoulder + along * toElbow + bend.Normal * out_;
 		var newHand = shoulder + along * distance;
@@ -502,8 +640,8 @@ public sealed class VrcAvatarRig
 		var turnUpper = Rotation.FromToRotation( (elbow - shoulder).Normal, (newElbow - shoulder).Normal );
 		var turnLower = Rotation.FromToRotation( turnUpper * (hand - elbow).Normal, (newHand - newElbow).Normal );
 
-		_target[arm.Upper] = turnUpper * _world[arm.Upper].Rotation;
-		_target[arm.Lower] = turnLower * turnUpper * _world[arm.Lower].Rotation;
+		Pose.Target[limb.Upper] = turnUpper * world[limb.Upper].Rotation;
+		Pose.Target[limb.Lower] = turnLower * turnUpper * world[limb.Lower].Rotation;
 	}
 
 	/// <summary>
@@ -525,52 +663,6 @@ public sealed class VrcAvatarRig
 		foreach ( var renderer in _hidden )
 		{
 			if ( renderer.IsValid() && renderer.SceneObject.IsValid() ) renderer.SceneObject.RenderingEnabled = false;
-		}
-	}
-
-	/// <summary>
-	/// Sets one of the avatar's morphs on every model that has it.
-	/// </summary>
-	void SetMorph( int morph, float weight )
-	{
-		for ( var p = 0; p < SceneModels.Length; p++ )
-		{
-			var index = Avatar.Parts[p].Morphs[morph];
-			if ( index >= 0 ) SceneModels[p].Morphs.Set( index, weight, 0f );
-		}
-	}
-
-	void UpdateFace()
-	{
-		if ( _blinkMorph >= 0 )
-		{
-			if ( _nextBlink )
-			{
-				_blinkStarted = 0f;
-				_nextBlink = Game.Random.Float( 2f, 6f );
-			}
-
-			// Shut in a twentieth of a second, open again in a tenth
-			float t = _blinkStarted;
-			var closed = t < 0.05f ? t / 0.05f : t < 0.09f ? 1f : (1f - (t - 0.09f) / 0.1f).Clamp( 0f, 1f );
-			SetMorph( _blinkMorph, closed );
-		}
-
-		if ( _visemeMorphs.Length == 0 ) return;
-
-		if ( !_voice.IsValid() ) _voice = Body.GameObject.Root.GetComponentInChildren<Voice>();
-
-		IReadOnlyList<float> heard = null;
-		if ( _voice.IsValid() && _voice.LastPlayed < 0.5f ) heard = _voice.Visemes;
-
-		var blend = (Time.Delta * 18f).Clamp( 0f, 1f );
-		for ( var i = 0; i < _visemeMorphs.Length; i++ )
-		{
-			if ( _visemeMorphs[i] < 0 ) continue;
-
-			var wanted = heard is not null && i < heard.Count ? (heard[i] * 1.6f).Clamp( 0f, 1f ) : 0f;
-			_visemeWeights[i] = MathX.Lerp( _visemeWeights[i], wanted, blend );
-			SetMorph( _visemeMorphs[i], _visemeWeights[i] );
 		}
 	}
 

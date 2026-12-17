@@ -1,0 +1,370 @@
+/// <summary>
+/// The contacts of one player this frame: the shapes that touch, and the receivers that feel them. An avatar brings its
+/// own with the shapes every VRChat avatar has (<see cref="VrcAvatarInfo.Body"/>). A player in the default body has those
+/// shapes too, so they can touch the avatars of others.
+/// </summary>
+public sealed class VrcContacts
+{
+	/// <summary>VRChat stops at 256 on an avatar.</summary>
+	public const int MaxContacts = 256;
+	const int MaxTags = 16;
+
+	struct Contact
+	{
+		public VrcContactDefinition Definition;
+		public int Number;
+		public int Bone;
+		public ulong[] Tags;
+
+		// In the bone's space
+		public Vector3 From;
+		public Vector3 To;
+		public Vector3 Axis;
+		public Vector3 Front;
+		public Vector3 Half;
+		public float Radius;
+		public bool IsBox;
+		public bool IsHand;
+
+		// In the world, this frame
+		public bool On;
+		public Vector3 A;
+		public Vector3 B;
+		public float Reach;
+		public Vector3 Moved;
+		public Vector3 Before;
+		public bool HasBefore;
+
+		// A receiver's parameter, and whether something touched it last frame
+		public int Parameter;
+		public bool Synced;
+		public bool Touched;
+	}
+
+	/// <summary>The avatar, nothing for a player in the default body.</summary>
+	public readonly VrcAvatarRig Rig;
+
+	readonly Contact[] _senders;
+	readonly Contact[] _receivers = Array.Empty<Contact>();
+
+	// All of them fit in this ball
+	Vector3 _middle;
+	float _reach;
+
+	public VrcContacts( VrcAvatarRig rig )
+	{
+		Rig = rig;
+		var info = rig.Definition;
+		var senders = new List<Contact>();
+		var receivers = new List<Contact>();
+		for ( var i = 0; i < info.Contacts.Count && i < MaxContacts; i++ ) Add( info.Contacts[i], i );
+		for ( var i = 0; i < info.Body.Count && i < 32; i++ ) Add( info.Body[i], -1 );
+
+		_senders = senders.ToArray();
+		_receivers = receivers.ToArray();
+
+		void Add( VrcContactDefinition d, int number )
+		{
+			var bone = rig.Avatar.BoneIndex( d.Bone );
+			var place = bone >= 0 ? rig.Avatar.Bind[bone] : new Transform( Vector3.Zero, Rotation.Identity, 1f );
+			var back = place.Rotation.Inverse;
+			var axis = VrcUnitySpace.Safe( d.Axis, 100f, Vector3.Up ).Normal;
+			var middle = back * (VrcUnitySpace.Safe( d.Position, 100000f ) - place.Position);
+			var radius = VrcUnitySpace.Safe( d.Radius, 0f, 4000f );
+			var half = d.Shape == "Capsule" ? MathF.Max( 0f, VrcUnitySpace.Safe( d.Height, 0f, 8000f ) * 0.5f - radius ) : 0f;
+			var size = VrcUnitySpace.Safe( d.Size, 8000f );
+			var contact = new Contact
+			{
+				Definition = d,
+				Number = number,
+				Bone = bone,
+				Axis = back * axis,
+				Front = back * VrcUnitySpace.Safe( d.Front, 100f, Vector3.Forward ).Normal,
+				Half = new Vector3( MathF.Max( 0.01f, MathF.Abs( size.x ) * 0.5f ), MathF.Max( 0.01f, MathF.Abs( size.y ) * 0.5f ), MathF.Max( 0.01f, MathF.Abs( size.z ) * 0.5f ) ),
+				Radius = radius,
+				IsBox = d.Shape == "Box",
+				IsHand = number < 0 && d.Part is { } part && (part.StartsWith( "Hand" ) || part.StartsWith( "Finger" )),
+				Tags = number < 0 ? TagsOf( d.Part ) : (d.Tags ?? new()).Where( x => !string.IsNullOrEmpty( x ) ).Take( MaxTags ).Select( Tag ).ToArray(),
+				Parameter = d.Receiver ? rig.Parameters.IndexOf( d.Parameter ) : -1,
+			};
+
+			contact.From = middle - contact.Axis * half;
+			contact.To = middle + contact.Axis * half;
+			if ( !d.Receiver ) senders.Add( contact );
+			else if ( contact.Parameter >= 0 )
+			{
+				contact.Synced = rig.Parameters.Definitions[contact.Parameter].Synced;
+				receivers.Add( contact );
+			}
+		}
+	}
+
+	/// <summary>The default body's shapes: its bones, with the size each has in units.</summary>
+	static readonly (string Bone, string Part, float Radius)[] BodyShapes =
+	{
+		("head", "Head", 4.5f),
+		("spine_2", "Torso", 6f),
+		("hand_L", "HandL", 2.2f),
+		("hand_R", "HandR", 2.2f),
+		("ankle_L", "FootL", 2.2f),
+		("ankle_R", "FootR", 2.2f),
+		("finger_index_2_L", "FingerIndexL", 0.5f),
+		("finger_index_2_R", "FingerIndexR", 0.5f),
+	};
+
+	public VrcContacts( Model body )
+	{
+		var senders = new List<Contact>();
+		foreach ( var (bone, part, radius) in BodyShapes )
+		{
+			var index = body.Bones.GetBone( bone )?.Index ?? -1;
+			if ( index < 0 ) continue;
+
+			senders.Add( new Contact { Definition = new VrcContactDefinition { Part = part }, Number = -1, Bone = index, Radius = radius, Tags = TagsOf( part ), IsHand = part.StartsWith( "Hand" ) || part.StartsWith( "Finger" ) } );
+		}
+
+		_senders = senders.ToArray();
+	}
+
+	/// <summary>VRChat's tags of a part: a left index finger is FingerIndexL, FingerIndex, FingerL and Finger.</summary>
+	static ulong[] TagsOf( string part )
+	{
+		if ( string.IsNullOrEmpty( part ) ) return Array.Empty<ulong>();
+
+		var side = part.EndsWith( "L" ) ? "L" : part.EndsWith( "R" ) ? "R" : "";
+		var name = part[..(part.Length - side.Length)];
+		var names = new HashSet<string> { part, name };
+		if ( name.StartsWith( "Finger" ) )
+		{
+			names.Add( "Finger" );
+			names.Add( "Finger" + side );
+		}
+
+		return names.Select( Tag ).ToArray();
+	}
+
+	/// <summary>A tag as a number, to compare them quickly without keeping what strangers' avatars call theirs.</summary>
+	static ulong Tag( string name )
+	{
+		var hash = 14695981039346656037ul;
+		foreach ( var letter in name )
+		{
+			hash ^= letter;
+			hash *= 1099511628211ul;
+		}
+
+		return hash;
+	}
+
+	static bool Share( ulong[] a, ulong[] b )
+	{
+		foreach ( var x in a )
+		{
+			foreach ( var y in b )
+			{
+				if ( x == y ) return true;
+			}
+		}
+
+		return false;
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// Every frame
+
+	/// <summary>Puts the shapes where the avatar's bones are.</summary>
+	public void Place()
+	{
+		var first = true;
+		var box = new BBox();
+		Place( _senders, ref box, ref first );
+		Place( _receivers, ref box, ref first );
+		_middle = box.Center;
+		_reach = box.Size.Length * 0.5f;
+	}
+
+	void Place( Contact[] contacts, ref BBox box, ref bool first )
+	{
+		var pose = Rig.Pose;
+		for ( var i = 0; i < contacts.Length; i++ )
+		{
+			ref var contact = ref contacts[i];
+			contact.On = contact.Number < 0 || (Rig.State.Contacts[contact.Number] && Rig.State.IsActive( contact.Definition.Object ));
+			if ( !contact.On )
+			{
+				contact.HasBefore = false;
+				continue;
+			}
+
+			Put( ref contact, contact.Bone >= 0 ? pose.World[contact.Bone] : pose.Root, ref box, ref first );
+		}
+	}
+
+	/// <summary>The same for the default body.</summary>
+	public void Place( SceneModel body, float scale )
+	{
+		var first = true;
+		var box = new BBox();
+		for ( var i = 0; i < _senders.Length; i++ )
+		{
+			var bone = body.GetBoneWorldTransform( _senders[i].Bone );
+			_senders[i].On = true;
+			Put( ref _senders[i], new Transform( bone.Position, bone.Rotation, scale ), ref box, ref first );
+		}
+
+		_middle = box.Center;
+		_reach = box.Size.Length * 0.5f;
+	}
+
+	static void Put( ref Contact contact, in Transform bone, ref BBox box, ref bool first )
+	{
+		contact.A = bone.Position + bone.Rotation * (bone.Scale * contact.From);
+		contact.B = bone.Position + bone.Rotation * (bone.Scale * contact.To);
+		var size = MathF.Abs( bone.Scale.x );
+		contact.Reach = contact.Radius * size;
+
+		var middle = (contact.A + contact.B) * 0.5f;
+		contact.Moved = contact.HasBefore ? middle - contact.Before : Vector3.Zero;
+		contact.Before = middle;
+		contact.HasBefore = true;
+
+		var room = contact.IsBox ? contact.Half.Length * size : contact.Reach;
+		Grow( ref box, ref first, contact.A, room );
+		Grow( ref box, ref first, contact.B, room );
+	}
+
+	static void Grow( ref BBox box, ref bool first, Vector3 point, float room )
+	{
+		var one = new BBox( point - room, point + room );
+		box = first ? one : box.AddBBox( one );
+		first = false;
+	}
+
+	/// <summary>
+	/// The hands and fingers of this player, for the PhysBones they may push.
+	/// </summary>
+	public void AddHands( VrcPhysBoneChain.Shape[] shapes, ref int count, bool own )
+	{
+		for ( var i = 0; i < _senders.Length && count < shapes.Length; i++ )
+		{
+			ref var contact = ref _senders[i];
+			if ( !contact.IsHand ) continue;
+
+			var from = contact.A;
+			var to = contact.B;
+			var radius = contact.Reach;
+			if ( own )
+			{
+				// Where the hand is this frame: the others' are a frame old
+				var bone = Rig.Pose.World[contact.Bone];
+				from = bone.Position + bone.Rotation * (bone.Scale * contact.From);
+				to = bone.Position + bone.Rotation * (bone.Scale * contact.To);
+			}
+			else if ( !contact.On ) continue;
+
+			shapes[count++] = new VrcPhysBoneChain.Shape { From = from, To = to, Radius = radius, Own = own };
+		}
+	}
+
+	public bool IsNear( Vector3 point, float distance ) => (_middle - point).LengthSquared < (_reach + distance) * (_reach + distance);
+
+	/// <summary>
+	/// Sets the avatar's parameters from what touches its receivers.
+	/// </summary>
+	/// <param name="own">The avatar is our own player's: what is synced comes from there for the others.</param>
+	public void Feel( List<VrcContacts> everyone, bool own, float delta )
+	{
+		if ( _receivers.Length == 0 ) return;
+
+		var parameters = Rig.Parameters;
+
+		// Several receivers may share a parameter: the strongest one counts
+		for ( var i = 0; i < _receivers.Length; i++ )
+		{
+			if ( Works( _receivers[i], own ) ) parameters.Set( _receivers[i].Parameter, 0f );
+		}
+
+		for ( var i = 0; i < _receivers.Length; i++ )
+		{
+			ref var receiver = ref _receivers[i];
+			if ( !Works( receiver, own ) || !receiver.On )
+			{
+				receiver.Touched = false;
+				continue;
+			}
+
+			var value = 0f;
+			var fastest = -1f;
+			foreach ( var other in everyone )
+			{
+				var self = other == this;
+				if ( !(self ? receiver.Definition.AllowSelf : receiver.Definition.AllowOthers) ) continue;
+				if ( !self && !other.IsNear( _middle, _reach ) ) continue;
+
+				for ( var s = 0; s < other._senders.Length; s++ )
+				{
+					ref var sender = ref other._senders[s];
+					if ( !sender.On || (sender.Definition.LocalOnly && !(self && own)) || !Share( sender.Tags, receiver.Tags ) ) continue;
+					if ( !Touch( receiver, sender, out var near ) ) continue;
+
+					value = MathF.Max( value, near );
+					fastest = MathF.Max( fastest, (sender.Moved - receiver.Moved).Length );
+				}
+			}
+
+			var touched = fastest >= 0f;
+			switch ( receiver.Definition.Type )
+			{
+				case "Proximity":
+					break;
+				case "OnEnter":
+					value = touched && !receiver.Touched && fastest >= receiver.Definition.MinVelocity * delta ? 1f : 0f;
+					break;
+				default:
+					value = touched ? 1f : 0f;
+					break;
+			}
+
+			receiver.Touched = touched;
+			if ( value > parameters.Get( receiver.Parameter ) ) parameters.Set( receiver.Parameter, value );
+		}
+	}
+
+	static bool Works( in Contact receiver, bool own ) => own || (!receiver.Synced && !receiver.Definition.LocalOnly);
+
+	/// <summary>Whether a sender touches a receiver, and how close it is: 0 at its edge, 1 in its middle.</summary>
+	bool Touch( in Contact receiver, in Contact sender, out float near )
+	{
+		near = 0f;
+		if ( receiver.IsBox )
+		{
+			var bone = receiver.Bone >= 0 ? Rig.Pose.World[receiver.Bone] : Rig.Pose.Root;
+			var up = bone.Rotation * receiver.Axis;
+			var front = bone.Rotation * receiver.Front;
+			var half = receiver.Half * MathF.Abs( bone.Scale.x );
+			var away = VrcPhysBoneChain.Closest( sender.A, sender.B, receiver.A ) - receiver.A;
+			var place = new Vector3( Vector3.Dot( away, Vector3.Cross( up, front ) ), Vector3.Dot( away, up ), Vector3.Dot( away, front ) );
+			var outside = new Vector3( MathF.Max( 0f, MathF.Abs( place.x ) - half.x ), MathF.Max( 0f, MathF.Abs( place.y ) - half.y ), MathF.Max( 0f, MathF.Abs( place.z ) - half.z ) );
+			if ( outside.LengthSquared > sender.Reach * sender.Reach ) return false;
+
+			if ( receiver.Definition.FaceProximity )
+			{
+				near = ((place.z + half.z + sender.Reach) / (half.z * 2f)).Clamp( 0f, 1f );
+				return true;
+			}
+
+			// The nearest the sender comes to the middle, as a part of the box
+			var distance = place.Length;
+			if ( distance > 0.0001f ) place *= MathF.Max( 0f, 1f - sender.Reach / distance );
+			near = (1f - MathF.Max( MathF.Abs( place.x ) / half.x, MathF.Max( MathF.Abs( place.y ) / half.y, MathF.Abs( place.z ) / half.z ) )).Clamp( 0f, 1f );
+			return true;
+		}
+
+		VrcPhysBoneChain.Closest( receiver.A, receiver.B, sender.A, sender.B, out _, out var mine, out var its );
+		var apart = (mine - its).Length;
+		if ( apart > receiver.Reach + sender.Reach ) return false;
+
+		near = receiver.Reach > 0.0001f ? (1f - (apart - sender.Reach) / receiver.Reach).Clamp( 0f, 1f ) : 1f;
+		return true;
+	}
+}

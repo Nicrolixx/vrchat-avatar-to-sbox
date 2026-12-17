@@ -1,0 +1,253 @@
+/// <summary>
+/// The expressions of the avatar a player wears: its parameters and what plays from them. Menus and inputs talk to this.
+/// </summary>
+public sealed class VrcExpressions
+{
+	/// <summary>Our own player's avatar, nothing when they wear none or when it has no menu.</summary>
+	public static VrcExpressions Local { get; private set; }
+
+	public VrcAvatarBody Avatar { get; }
+	public VrcAvatarParameters Parameters { get; }
+
+	readonly VrcAnimatorPlayer _animator;
+	readonly VrcExpressionInputs _inputs;
+	readonly VrcParameterSync _sync;
+	readonly System.Diagnostics.Stopwatch _watch = new();
+
+	string _heard;
+	float _waited;
+	float _wait;
+	bool _started;
+	bool _failed;
+	int _savedRevision;
+	RealTimeSince _sinceChanged;
+	RealTimeSince _sinceSent;
+	bool _unsaved;
+	int _sentRevision = -1;
+
+	/// <summary>What playing it took the last time, in milliseconds, and how many of its layers were awake.</summary>
+	public float LastMilliseconds { get; private set; }
+	public int Awake => _animator?.Awake ?? 0;
+
+	/// <param name="state">The avatar this plays on. Without one it is only a menu with its values.</param>
+	public VrcExpressions( VrcAvatarBody avatar, VrcAvatarParameters parameters, VrcAvatarState state = null )
+	{
+		Avatar = avatar;
+		Parameters = parameters;
+		if ( state is null ) return;
+
+		_inputs = new VrcExpressionInputs( parameters );
+		_sync = new VrcParameterSync( parameters );
+
+		try
+		{
+			var program = ProgramOf( avatar );
+			if ( program is not null ) _animator = new VrcAnimatorPlayer( program, avatar, state, parameters );
+		}
+		catch ( VrcBundleException e )
+		{
+			// The avatar is still one to wear, it just does not change
+			Log.Warning( $"VRChat avatar '{avatar.Info.DisplayName}' is worn without its expressions: {e.Message}" );
+		}
+	}
+
+	static readonly Dictionary<VrcAvatarBody, VrcAnimatorProgram> _programs = new();
+
+	static VrcAnimatorProgram ProgramOf( VrcAvatarBody avatar )
+	{
+		if ( _programs.TryGetValue( avatar, out var program ) ) return program;
+
+		foreach ( var gone in _programs.Keys.Where( x => !x.IsValid ).ToList() ) _programs.Remove( gone );
+		return _programs[avatar] = VrcAnimatorProgram.From( avatar );
+	}
+
+	/// <summary>Sets a parameter from the menu. The other players get it when it is a synced one.</summary>
+	public void Set( string name, float value ) => Parameters.Set( name, value );
+
+	/// <summary>Whether a Toggle or a Button is on.</summary>
+	public bool IsOn( VrcMenuControl control ) => Parameters.Has( control.Parameter ) && Parameters.Get( control.Parameter ) == control.Value;
+
+	/// <summary>A Button or a Toggle is pressed: the toggle changes, the button is on until <see cref="Release"/>.</summary>
+	public void Press( VrcMenuControl control )
+	{
+		if ( control.Type == "Toggle" && IsOn( control ) ) Set( control.Parameter, 0f );
+		else Set( control.Parameter, control.Value );
+	}
+
+	public void Release( VrcMenuControl control )
+	{
+		if ( control.Type != "Toggle" ) Set( control.Parameter, 0f );
+	}
+
+	/// <summary>Every parameter back to the avatar's default.</summary>
+	public void Reset() => Parameters.Reset();
+
+	/// <summary>
+	/// Plays the avatar up to this frame, before the rig shows it.
+	/// </summary>
+	/// <param name="distance">How far from the camera it is: nobody sees an avatar at the other end of the map blink.</param>
+	public void Update( IVrcWearer wearer, float distance )
+	{
+		if ( _failed || _inputs is null ) return;
+
+		try
+		{
+			var own = !wearer.IsProxy;
+			if ( own ) UpdateOwn( wearer );
+			else Hear( wearer );
+
+			_waited += Time.Delta;
+			if ( _started && _waited < _wait ) return;
+
+			_watch.Restart();
+			_inputs.Update( wearer, _waited );
+			if ( _animator is not null )
+			{
+				_animator.IsLocal = own;
+				if ( _started ) _animator.Update( MathF.Min( _waited, 1f ) );
+				else _animator.Settle();
+			}
+
+			LastMilliseconds = (float)_watch.Elapsed.TotalMilliseconds;
+
+			// Far ones less often, and one that takes long no more than a twentieth of the time
+			_wait = distance < 600f ? 0f : distance < 1500f ? 0.03f : distance < 4000f ? 0.1f : 0.25f;
+			if ( _started ) _wait = MathF.Max( _wait, MathF.Min( LastMilliseconds * 0.02f, 0.2f ) );
+
+			_started = true;
+			_waited = 0f;
+		}
+		catch ( Exception e )
+		{
+			_failed = true;
+			Log.Warning( e, $"The expressions of VRChat avatar '{Avatar.Info.DisplayName}' stopped: {e.Message}" );
+		}
+	}
+
+	void UpdateOwn( IVrcWearer wearer )
+	{
+		if ( !_started )
+		{
+			VrcSavedParameters.Load( Avatar, Parameters );
+			_savedRevision = Parameters.Revision;
+		}
+
+		Local = Avatar.Info.Menus is { Count: > 0 } menus && menus[0]?.Controls is { Count: > 0 } ? this : null;
+
+		if ( _savedRevision != Parameters.Revision )
+		{
+			_savedRevision = Parameters.Revision;
+			_sinceChanged = 0f;
+			_unsaved = true;
+		}
+
+		if ( _unsaved && _sinceChanged > 1f ) Save();
+
+		// Ten times a second is what the others need to see a slider move
+		if ( _sentRevision == Parameters.Revision || _sinceSent < 0.1f ) return;
+		_sentRevision = Parameters.Revision;
+		_sinceSent = 0f;
+		wearer.ShareParameters( _sync.Write() );
+	}
+
+	void Hear( IVrcWearer wearer )
+	{
+		// A slider that moves over there glides here, from one message to the next
+		if ( _heard != wearer.SharedParameters )
+		{
+			_heard = wearer.SharedParameters;
+			_sync.Read( _heard, !_started );
+		}
+
+		_sync.Glide( Time.Delta );
+	}
+
+	void Save()
+	{
+		_unsaved = false;
+		VrcSavedParameters.Save( Avatar, Parameters );
+	}
+
+	/// <summary>The avatar is taken off.</summary>
+	public void Stop()
+	{
+		if ( _unsaved ) Save();
+		if ( Local == this ) Local = null;
+	}
+}
+
+/// <summary>
+/// The parameters avatars keep from one session to the next, in this machine's data folder. An avatar is known by its
+/// name, so that its outfit stays when it is exported again, or published after it was tried.
+/// </summary>
+internal static class VrcSavedParameters
+{
+	const string File = "avatars/parameters.json";
+	const int MaxAvatars = 200;
+
+	static Dictionary<string, Dictionary<string, float>> _kept;
+
+	static Dictionary<string, Dictionary<string, float>> Kept
+	{
+		get
+		{
+			if ( _kept is not null ) return _kept;
+
+			try
+			{
+				if ( FileSystem.Data.FileExists( File ) ) _kept = FileSystem.Data.ReadJson<Dictionary<string, Dictionary<string, float>>>( File );
+			}
+			catch ( Exception e )
+			{
+				Log.Warning( $"The saved avatar parameters could not be read: {e.Message}" );
+			}
+
+			return _kept ??= new();
+		}
+	}
+
+	static string NameOf( VrcAvatarBody avatar )
+	{
+		var name = avatar.Info.DisplayName?.Trim() ?? "";
+		return name.Length > 0 ? name.Truncate( 100 ) : avatar.Key ?? "";
+	}
+
+	public static void Load( VrcAvatarBody avatar, VrcAvatarParameters parameters )
+	{
+		if ( Kept.GetValueOrDefault( NameOf( avatar ) ) is not { } values ) return;
+
+		for ( var i = 0; i < parameters.Definitions.Count; i++ )
+		{
+			if ( parameters.Definitions[i].Saved && values.TryGetValue( parameters.Definitions[i].Name ?? "", out var value ) ) parameters.Set( i, value );
+		}
+	}
+
+	public static void Save( VrcAvatarBody avatar, VrcAvatarParameters parameters )
+	{
+		// Only what is not as the avatar's maker left it: a default that changes in a new version is followed
+		var values = new Dictionary<string, float>();
+		for ( var i = 0; i < parameters.Definitions.Count; i++ )
+		{
+			var definition = parameters.Definitions[i];
+			if ( definition.Saved && !string.IsNullOrEmpty( definition.Name ) && parameters.Get( i ) != definition.Default ) values[definition.Name] = parameters.Get( i );
+		}
+
+		var name = NameOf( avatar );
+		var known = Kept.GetValueOrDefault( name );
+		if ( values.Count == (known?.Count ?? 0) && values.All( x => known.TryGetValue( x.Key, out var old ) && old == x.Value ) ) return;
+
+		Kept.Remove( name );
+		while ( Kept.Count >= MaxAvatars ) Kept.Remove( Kept.Keys.First() );
+		if ( values.Count > 0 ) Kept[name] = values;
+
+		try
+		{
+			FileSystem.Data.CreateDirectory( "avatars" );
+			FileSystem.Data.WriteJson( File, Kept );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"The avatar's parameters could not be saved: {e.Message}" );
+		}
+	}
+}

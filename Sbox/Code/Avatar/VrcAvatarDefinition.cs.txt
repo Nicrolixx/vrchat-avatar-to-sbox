@@ -53,6 +53,33 @@ public class VrcAvatarDefinition : GameResource
 
 	[Property] public List<VrcPhysBoneColliderDefinition> Colliders { get; set; } = new();
 
+	[Property] public List<VrcConstraintDefinition> Constraints { get; set; } = new();
+
+	[Property] public List<VrcContactDefinition> Contacts { get; set; } = new();
+
+	/// <summary>
+	/// The shapes every VRChat avatar has on its head, torso, hands, fingers and feet: they touch other avatars' contacts
+	/// and the hands push PhysBones.
+	/// </summary>
+	[Property] public List<VrcContactDefinition> Body { get; set; } = new();
+
+	/// <summary>
+	/// The morph, or the bone, of a mouth that only opens and closes.
+	/// </summary>
+	[Property] public string JawMorph { get; set; }
+
+	[Property] public VrcJawDefinition Jaw { get; set; }
+
+	[Property] public List<VrcEyeTurnDefinition> EyeTurns { get; set; } = new();
+
+	[Property] public List<VrcEyelidDefinition> Eyelids { get; set; } = new();
+
+	[Property] public float EyeConfidence { get; set; } = 0.5f;
+
+	[Property] public float EyeExcitement { get; set; } = 0.5f;
+
+	[Property] public List<VrcHeadChopDefinition> HeadChop { get; set; } = new();
+
 	protected override Bitmap CreateAssetTypeIcon( int width, int height )
 	{
 		return CreateSimpleAssetTypeIcon( "🧍", width, height, "#c86bd6" );
@@ -66,6 +93,21 @@ public class VrcAvatarDefinition : GameResource
 public class VrcPhysBoneDefinition
 {
 	public string Name { get; set; }
+
+	/// <summary>
+	/// The switchable object it is on or under, -1 when it is always there.
+	/// </summary>
+	public int Object { get; set; } = -1;
+
+	/// <summary>
+	/// Whether it works when the avatar loads.
+	/// </summary>
+	public bool Enabled { get; set; } = true;
+
+	/// <summary>
+	/// The avatar's meshes that follow the chain: it rests while none of them shows. Nothing when that is not known.
+	/// </summary>
+	public List<int> Meshes { get; set; }
 
 	/// <summary>
 	/// The bone the chain starts at. Everything under it is part of the chain, except <see cref="Ignore"/>.
@@ -125,6 +167,48 @@ public class VrcPhysBoneDefinition
 	/// VRChat's limit rotation, in degrees, as set in Unity.
 	/// </summary>
 	public Vector3 LimitRotation { get; set; }
+	public List<float> LimitRotationXCurve { get; set; }
+	public List<float> LimitRotationYCurve { get; set; }
+	public List<float> LimitRotationZCurve { get; set; }
+
+	/// <summary>
+	/// How much longer and shorter a bone can get, as a part of its length, and how much of that its own motion does.
+	/// </summary>
+	public float MaxStretch { get; set; }
+	public List<float> MaxStretchCurve { get; set; }
+	public float MaxSquish { get; set; }
+	public List<float> MaxSquishCurve { get; set; }
+	public float StretchMotion { get; set; }
+	public List<float> StretchMotionCurve { get; set; }
+
+	/// <summary>
+	/// Who may push it with their hands, grab it, and leave it where they let go: its own player, and the others.
+	/// </summary>
+	public bool CollideSelf { get; set; }
+	public bool CollideOthers { get; set; }
+	public bool GrabSelf { get; set; }
+	public bool GrabOthers { get; set; }
+	public bool PoseSelf { get; set; }
+	public bool PoseOthers { get; set; }
+
+	public bool SnapToHand { get; set; }
+
+	/// <summary>
+	/// 0: a grabbed bone is drawn to the hand by its own forces. 1: it is at the hand at once.
+	/// </summary>
+	public float GrabMovement { get; set; } = 0.5f;
+
+	/// <summary>
+	/// The chain's rest pose follows what the avatar's animations do with its bones.
+	/// </summary>
+	public bool Animated { get; set; }
+
+	public bool ResetWhenDisabled { get; set; }
+
+	/// <summary>
+	/// The name its parameters start with: _IsGrabbed, _IsPosed, _Angle, _Stretch and _Squish.
+	/// </summary>
+	public string Parameter { get; set; }
 
 	/// <summary>
 	/// Indices into <see cref="VrcAvatarDefinition.Colliders"/>.

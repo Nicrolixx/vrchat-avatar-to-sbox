@@ -1,0 +1,558 @@
+/// <summary>
+/// Where every bone of a worn avatar is: the skeleton at rest, what the animations hold, the player's body, the
+/// constraints and the PhysBones, put together once a frame.
+///
+/// Each bone is worked out once, after everything it depends on: its parent, and the sources of the constraints that hold
+/// it. That order is found when the avatar is put on. Constraints so come before or after the PhysBones by what they
+/// need, as in VRChat.
+/// </summary>
+public sealed class VrcAvatarPose
+{
+	// What an avatar may ask of one frame. VRChat's worst rank is far below
+	public const int MaxPhysBones = 512;
+	public const int MaxColliders = 512;
+	public const int MaxConstraints = 2048;
+	const int MaxJoints = 8192;
+	const int MaxCollidersPerChain = 64;
+
+	public readonly int Count;
+	public readonly int[] Parents;
+	public readonly Transform[] BindModel;
+	public readonly Transform[] BindLocal;
+
+	/// <summary>Each bone in the world, this frame.</summary>
+	public readonly Transform[] World;
+
+	/// <summary>The bones that follow the player's body, and how those are turned in the world.</summary>
+	public readonly bool[] Held;
+	public readonly Rotation[] Target;
+
+	/// <summary>The bone the body is hung from, and where that is.</summary>
+	public int Hips = -1;
+	public Vector3 HipsPosition;
+
+	/// <summary>The avatar's root in the world this frame.</summary>
+	public Transform Root { get; private set; }
+
+	public IReadOnlyList<VrcPhysBoneChain> Chains => _chains;
+	public IReadOnlyList<VrcConstraint> Constraints => _constraints;
+
+	/// <summary>The avatar's colliders this frame.</summary>
+	public VrcPhysBoneChain.Shape[] Colliders { get; private set; } = Array.Empty<VrcPhysBoneChain.Shape>();
+
+	struct Collider
+	{
+		public int Bone;
+		public Vector3 From;
+		public Vector3 To;
+		public Vector3 Normal;
+		public float Radius;
+		public bool Plane;
+		public bool Inside;
+		public bool EndsOnly;
+
+		/// <summary>A PhysBone or a constraint moves it: it is taken where it was last frame, against the avatar.</summary>
+		public bool Moves;
+		public Transform Last;
+	}
+
+	readonly VrcAvatarBody _avatar;
+	readonly List<VrcPhysBoneChain> _chains = new();
+	readonly List<VrcConstraint> _constraints = new();
+	readonly VrcPhysBoneChain[][] _chainsAt;
+	readonly VrcConstraint[][] _constraintsAt;
+	readonly Collider[] _colliders = Array.Empty<Collider>();
+	readonly Transform[] _local;
+
+	/// <summary>Where a constraint left a bone against its parent.</summary>
+	readonly Transform[] _left;
+	readonly bool[] _hasLeft;
+
+	/// <summary>The frame each bone was worked out in, and the one a chain wrote it in.</summary>
+	readonly int[] _done;
+	readonly int[] _swung;
+	readonly int[] _posed;
+
+	/// <summary>The bones in the order they are worked out, and the few the body and the colliders need.</summary>
+	int[] _order;
+	int[] _core;
+
+	Transform _lastRoot;
+	int _frame;
+	VrcPhysBoneChain.Shape[] _near = new VrcPhysBoneChain.Shape[32];
+
+	public VrcAvatarPose( VrcAvatarBody avatar, bool[] held )
+	{
+		_avatar = avatar;
+		Count = avatar.BoneCount;
+		Parents = avatar.Parents;
+		BindModel = avatar.Bind;
+		BindLocal = new Transform[Count];
+		World = new Transform[Count];
+		Held = held;
+		Target = new Rotation[Count];
+		_local = new Transform[Count];
+		_left = new Transform[Count];
+		_hasLeft = new bool[Count];
+		_done = new int[Count];
+		_swung = new int[Count];
+		_posed = new int[Count];
+		_chainsAt = new VrcPhysBoneChain[Count][];
+		_constraintsAt = new VrcConstraint[Count][];
+
+		for ( var i = 0; i < Count; i++ )
+		{
+			BindLocal[i] = Parents[i] < 0 ? BindModel[i] : BindModel[Parents[i]].ToLocal( BindModel[i] );
+			_local[i] = BindLocal[i];
+			World[i] = BindModel[i];
+			Target[i] = BindModel[i].Rotation;
+		}
+
+		_colliders = BuildColliders();
+		Colliders = new VrcPhysBoneChain.Shape[_colliders.Length];
+		BuildConstraints();
+		BuildChains();
+		Sort();
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// Putting it together
+
+	Collider[] BuildColliders()
+	{
+		var definitions = _avatar.Info.Colliders ?? new();
+		var colliders = new Collider[Math.Min( definitions.Count, MaxColliders )];
+		for ( var i = 0; i < colliders.Length; i++ )
+		{
+			var d = definitions[i];
+			ref var collider = ref colliders[i];
+			collider.Bone = _avatar.BoneIndex( d.Bone );
+			if ( collider.Bone < 0 ) continue;
+
+			// Kept in the bone's own space: the exporter writes them in the model's
+			var bind = BindModel[collider.Bone];
+			var axis = VrcUnitySpace.Safe( d.Axis, 1000f );
+			axis = bind.Rotation.Inverse * (axis.Length > 0.001f ? axis.Normal : Vector3.Up);
+			var position = bind.PointToLocal( VrcUnitySpace.Safe( d.Position, 100000f ) );
+
+			collider.Radius = VrcUnitySpace.Safe( d.Radius, 0f, 10000f );
+			var half = d.Shape == "Capsule" ? MathF.Max( 0f, VrcUnitySpace.Safe( d.Height, 0f, 20000f ) * 0.5f - collider.Radius ) : 0f;
+			collider.From = position - axis * half;
+			collider.To = position + axis * half;
+			collider.Normal = axis;
+			collider.Plane = d.Shape == "Plane";
+			collider.Inside = d.InsideBounds;
+			collider.EndsOnly = d.BonesAsSpheres;
+		}
+
+		return colliders;
+	}
+
+	void BuildConstraints()
+	{
+		var definitions = _avatar.Info.Constraints;
+		for ( var i = 0; i < definitions.Count && i < MaxConstraints; i++ )
+		{
+			var constraint = new VrcConstraint( definitions[i], i, _avatar.BoneIndex );
+			if ( constraint.Bone < 0 ) continue;
+
+			_constraints.Add( constraint );
+			_constraintsAt[constraint.Bone] = (_constraintsAt[constraint.Bone] ?? Array.Empty<VrcConstraint>()).Append( constraint ).ToArray();
+		}
+	}
+
+	void BuildChains()
+	{
+		var definitions = _avatar.Info.PhysBones ?? new();
+		var read = new bool[Count];
+		foreach ( var constraint in _constraints )
+		{
+			for ( var i = 0; i < constraint.DependencyCount; i++ )
+			{
+				// What is above a source moves it as well
+				for ( var bone = constraint.Dependency( i ); bone >= 0 && !read[bone]; bone = Parents[bone] ) read[bone] = true;
+			}
+		}
+
+		var joints = 0;
+		for ( var i = 0; i < definitions.Count && i < MaxPhysBones; i++ )
+		{
+			var chain = new VrcPhysBoneChain( definitions[i], i, Parents, BindLocal, BindModel, _avatar.BoneIndex, Held );
+			if ( !chain.IsValid ) continue;
+
+			joints += chain.JointCount;
+			if ( joints > MaxJoints ) break;
+
+			chain.Colliders = (definitions[i].Colliders ?? new()).Where( x => x >= 0 && x < _colliders.Length && _colliders[x].Bone >= 0 ).Distinct().Take( MaxCollidersPerChain ).ToArray();
+			chain.Needed = !string.IsNullOrEmpty( definitions[i].Parameter );
+			for ( var j = 0; j < chain.JointCount; j++ )
+			{
+				chain.Needed |= read[chain.BoneOf( j )];
+				chain.Constrained |= j > 0 && _constraintsAt[chain.BoneOf( j )] is not null;
+			}
+
+			_chainsAt[chain.Root] = (_chainsAt[chain.Root] ?? Array.Empty<VrcPhysBoneChain>()).Append( chain ).ToArray();
+			_chains.Add( chain );
+		}
+
+		// Which colliders are not where the body alone puts them
+		var moves = new bool[Count];
+		foreach ( var chain in _chains )
+		{
+			for ( var j = 0; j < chain.JointCount; j++ ) moves[chain.BoneOf( j )] |= !Held[chain.BoneOf( j )];
+		}
+
+		for ( var i = 0; i < Count; i++ )
+		{
+			moves[i] |= _constraintsAt[i] is not null || (Parents[i] >= 0 && moves[Parents[i]]);
+		}
+
+		for ( var i = 0; i < _colliders.Length; i++ )
+		{
+			ref var collider = ref _colliders[i];
+			if ( collider.Bone < 0 ) continue;
+
+			collider.Moves = moves[collider.Bone];
+			collider.Last = BindModel[collider.Bone];
+		}
+	}
+
+	/// <summary>
+	/// Every bone after its parent and after the sources of its constraints. Where that goes round in a circle, the source
+	/// that closes it is read as it was last frame.
+	/// </summary>
+	void Sort()
+	{
+		var order = new List<int>( Count );
+		var state = new byte[Count]; // 0 not met, 1 waiting for what it depends on, 2 done
+		var stack = new Stack<(int Bone, int Next)>();
+
+		for ( var start = 0; start < Count; start++ )
+		{
+			if ( state[start] != 0 ) continue;
+
+			state[start] = 1;
+			stack.Push( (start, 0) );
+			while ( stack.Count > 0 )
+			{
+				var (bone, next) = stack.Pop();
+				if ( !Dependency( bone, next, out var other, out var constraint, out var index ) )
+				{
+					state[bone] = 2;
+					order.Add( bone );
+					continue;
+				}
+
+				stack.Push( (bone, next + 1) );
+				if ( other < 0 || state[other] == 2 ) continue;
+
+				if ( state[other] == 1 )
+				{
+					constraint?.MakeLate( index );
+					continue;
+				}
+
+				state[other] = 1;
+				stack.Push( (other, 0) );
+			}
+		}
+
+		_order = order.ToArray();
+
+		// The bones the body poses and the colliders are on
+		var wanted = new bool[Count];
+		for ( var i = Count - 1; i >= 0; i-- )
+		{
+			if ( Held[i] ) wanted[i] = true;
+		}
+
+		foreach ( var collider in _colliders )
+		{
+			if ( collider.Bone >= 0 ) wanted[collider.Bone] = true;
+		}
+
+		for ( var i = Count - 1; i >= 0; i-- )
+		{
+			if ( wanted[i] && Parents[i] >= 0 ) wanted[Parents[i]] = true;
+		}
+
+		_core = Enumerable.Range( 0, Count ).Where( x => wanted[x] ).ToArray();
+	}
+
+	/// <summary>The bones a bone depends on, one after the other: its parent first.</summary>
+	bool Dependency( int bone, int number, out int other, out VrcConstraint constraint, out int index )
+	{
+		constraint = null;
+		index = 0;
+		other = -1;
+		if ( number == 0 )
+		{
+			other = Parents[bone];
+			return true;
+		}
+
+		number--;
+		foreach ( var candidate in _constraintsAt[bone] ?? Array.Empty<VrcConstraint>() )
+		{
+			if ( number < candidate.DependencyCount )
+			{
+				constraint = candidate;
+				index = number;
+				other = candidate.Dependency( number );
+				return true;
+			}
+
+			number -= candidate.DependencyCount;
+		}
+
+		return false;
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// Reading
+
+	/// <summary>What a bone hangs from, with the axes a bone's space has: its parent, or the avatar itself.</summary>
+	public Transform ParentOf( int bone )
+	{
+		var parent = bone < 0 ? -1 : Parents[bone];
+		return parent < 0 ? new Transform( Root.Position, Root.Rotation * VrcUnitySpace.ToModel, Root.Scale ) : World[parent];
+	}
+
+	/// <summary>Where a bone is. One that was not worked out yet this frame is taken along with the avatar from the last one.</summary>
+	public Transform Read( int bone, bool late )
+	{
+		if ( !late || _done[bone] == _frame || _swung[bone] == _frame || _posed[bone] == _frame ) return World[bone];
+
+		var old = World[bone];
+		var turn = Root.Rotation * _lastRoot.Rotation.Inverse;
+		return new Transform( Root.Position + turn * (old.Position - _lastRoot.Position), turn * old.Rotation, old.Scale );
+	}
+
+	/// <summary>A constraint leaves its bone here, against its parent, for as long as nothing else moves it.</summary>
+	public void Leave( int bone, Vector3 position, Rotation rotation, Vector3 scale )
+	{
+		if ( Parents[bone] < 0 )
+		{
+			position = VrcUnitySpace.ToModel * position;
+			rotation = VrcUnitySpace.ToModel * rotation;
+		}
+
+		_left[bone] = new Transform( position, rotation, scale );
+		_hasLeft[bone] = true;
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// Every frame
+
+	/// <summary>
+	/// Starts a frame: where the avatar is, and what the animations hold its bones at.
+	/// </summary>
+	public void Begin( in Transform root, VrcAvatarState state )
+	{
+		_lastRoot = _frame == 0 ? root : Root;
+		Root = root;
+		_frame++;
+
+		var poses = state.Bones;
+		for ( var i = 0; i < Count; i++ )
+		{
+			var local = _hasLeft[i] ? _left[i] : BindLocal[i];
+			if ( poses is not null && i < poses.Length )
+			{
+				ref var pose = ref poses[i];
+				if ( pose.HasPosition && VrcUnitySpace.IsFinite( pose.Position ) ) local.Position = pose.Position;
+				if ( pose.HasRotation && VrcUnitySpace.IsFinite( pose.Rotation ) ) local.Rotation = VrcUnitySpace.Normal( pose.Rotation );
+				if ( pose.HasScale && VrcUnitySpace.IsFinite( pose.Scale ) ) local.Scale = pose.Scale;
+			}
+
+			_local[i] = local;
+		}
+	}
+
+	/// <summary>Turns a bone that the face or the eyes move, for this frame.</summary>
+	public void Turn( int bone, Rotation local ) => _local[bone].Rotation = local;
+
+	/// <summary>Puts a bone further along its parent, for this frame: an arm a little too short for what it holds.</summary>
+	public void Lengthen( int bone, float factor ) => _local[bone].Position *= factor;
+
+	public Transform Local( int bone ) => _local[bone];
+
+	Transform Compose( int i )
+	{
+		var parent = Parents[i] < 0 ? Root : World[Parents[i]];
+		ref var local = ref _local[i];
+		var position = i == Hips ? HipsPosition : parent.Position + parent.Rotation * (parent.Scale * local.Position);
+		return new Transform( position, Held[i] ? Target[i] : parent.Rotation * local.Rotation, parent.Scale * local.Scale );
+	}
+
+	/// <summary>
+	/// The bones the body poses, without the rest of the avatar: to see where its eyes, its hands and its feet come.
+	/// </summary>
+	public void PoseBody()
+	{
+		foreach ( var i in _core )
+		{
+			World[i] = Compose( i );
+			_posed[i] = _frame;
+		}
+	}
+
+	/// <summary>
+	/// Every bone, with the constraints and the PhysBones.
+	/// </summary>
+	/// <param name="simulate">Let the PhysBones swing.</param>
+	/// <param name="travelled">How far the player went since the last frame.</param>
+	/// <param name="hands">The hands around that can touch the PhysBones.</param>
+	public void PoseAll( VrcAvatarState state, bool simulate, Vector3 up, Vector3 travelled, float delta, VrcPhysBoneChain.Shape[] hands, int handCount )
+	{
+		if ( simulate ) PlaceColliders();
+
+		foreach ( var i in _order )
+		{
+			var chainBone = _swung[i] == _frame;
+			if ( !chainBone ) World[i] = Compose( i );
+
+			if ( _constraintsAt[i] is { } constraints )
+			{
+				var before = World[i];
+				var moved = false;
+				foreach ( var constraint in constraints )
+				{
+					if ( !state.Constraints[constraint.Number] || !state.IsActive( constraint.Definition.Object ) ) continue;
+
+					constraint.Apply( this, state );
+					moved = true;
+				}
+
+				if ( moved && chainBone ) Carry( i, before );
+			}
+
+			_done[i] = _frame;
+
+			if ( !simulate || _chainsAt[i] is not { } chains ) continue;
+
+			foreach ( var chain in chains )
+			{
+				var definition = chain.Definition;
+				if ( !state.PhysBones[chain.Number] || !state.IsActive( definition.Object ) )
+				{
+					if ( chain.Off() ) chain.Hold( World[i], World, _swung, _frame );
+					continue;
+				}
+
+				if ( !chain.Needed && !IsSeen( state, definition.Meshes ) )
+				{
+					chain.Sleep();
+					continue;
+				}
+
+				var near = Near( chain, World[i].Position, hands, handCount );
+				chain.Run( World[i], _local, World, _swung, _frame, up, travelled, delta, Colliders, _near, near );
+			}
+		}
+
+		if ( simulate ) RememberColliders();
+	}
+
+	/// <summary>Forgets the PhysBones' motion.</summary>
+	public void ResetChains()
+	{
+		foreach ( var chain in _chains ) chain.Reset();
+	}
+
+	static bool IsSeen( VrcAvatarState state, List<int> meshes )
+	{
+		if ( meshes is null ) return true;
+
+		foreach ( var mesh in meshes )
+		{
+			if ( state.IsVisible( mesh ) ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>A constraint moved a bone of a chain: what the chain hung from it comes along.</summary>
+	void Carry( int moved, in Transform before )
+	{
+		var now = World[moved];
+		var turn = now.Rotation * before.Rotation.Inverse;
+		_done[moved] = _frame;
+
+		for ( var i = moved + 1; i < Count; i++ )
+		{
+			// _done is set for these now, and again when their turn comes: that only says they are this frame's
+			var parent = Parents[i];
+			if ( parent < moved || _swung[i] != _frame || !IsUnder( i, moved ) ) continue;
+
+			World[i] = new Transform( now.Position + turn * (World[i].Position - before.Position), turn * World[i].Rotation, World[i].Scale );
+		}
+	}
+
+	bool IsUnder( int bone, int above )
+	{
+		while ( bone > above ) bone = Parents[bone];
+		return bone == above;
+	}
+
+	void PlaceColliders()
+	{
+		for ( var i = 0; i < _colliders.Length; i++ )
+		{
+			ref var collider = ref _colliders[i];
+			if ( collider.Bone < 0 ) continue;
+
+			var bone = collider.Moves ? FromRoot( collider.Last ) : World[collider.Bone];
+			Colliders[i] = new VrcPhysBoneChain.Shape
+			{
+				From = bone.Position + bone.Rotation * (bone.Scale * collider.From),
+				To = bone.Position + bone.Rotation * (bone.Scale * collider.To),
+				Normal = bone.Rotation * collider.Normal,
+				Radius = collider.Radius * MathF.Abs( bone.Scale.x ),
+				Plane = collider.Plane,
+				Inside = collider.Inside,
+				EndsOnly = collider.EndsOnly,
+			};
+		}
+	}
+
+	/// <summary>A place against the avatar, in the world. Written out: a transform's own way may drop an uneven scale.</summary>
+	Transform FromRoot( in Transform place )
+	{
+		return new Transform( Root.Position + Root.Rotation * (place.Position * Root.Scale.x), Root.Rotation * place.Rotation, place.Scale * Root.Scale.x );
+	}
+
+	void RememberColliders()
+	{
+		var back = Root.Rotation.Inverse;
+		var size = 1f / MathF.Max( 0.0001f, Root.Scale.x );
+		for ( var i = 0; i < _colliders.Length; i++ )
+		{
+			ref var collider = ref _colliders[i];
+			if ( !collider.Moves ) continue;
+
+			var bone = World[collider.Bone];
+			collider.Last = new Transform( back * (bone.Position - Root.Position) * size, back * bone.Rotation, bone.Scale * size );
+		}
+	}
+
+	/// <summary>The hands that may push a chain and that it can reach.</summary>
+	int Near( VrcPhysBoneChain chain, Vector3 root, VrcPhysBoneChain.Shape[] hands, int handCount )
+	{
+		var count = 0;
+		var definition = chain.Definition;
+		if ( !definition.CollideSelf && !definition.CollideOthers ) return 0;
+
+		var reach = chain.Reach * MathF.Abs( Root.Scale.x );
+		for ( var i = 0; i < handCount && count < _near.Length; i++ )
+		{
+			ref var hand = ref hands[i];
+			if ( !(hand.Own ? definition.CollideSelf : definition.CollideOthers) ) continue;
+
+			var most = reach + hand.Radius + (hand.To - hand.From).Length;
+			if ( (hand.From - root).LengthSquared < most * most ) _near[count++] = hand;
+		}
+
+		return count;
+	}
+}

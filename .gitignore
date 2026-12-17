@@ -1,4 +1,5 @@
-# Built by Tools~/build_unitypackage.py; published as a release asset, not committed
+# Built by the scripts of Tools~; published as release assets, not committed
+Release~/
 *.unitypackage
 
 __pycache__/

@@ -1,0 +1,49 @@
+/// <summary>
+/// What the expressions of an avatar need to know of the player who wears it. The game implements it on its player:
+/// whether it is ours, where its body is, and two values it syncs to every peer.
+/// </summary>
+public interface IVrcWearer
+{
+	/// <summary>A player of another machine: its hands and parameters come from <see cref="SharedHands"/> and <see cref="SharedParameters"/>.</summary>
+	bool IsProxy { get; }
+
+	/// <summary>Where the body stands and which way it faces, for the speed and turn parameters.</summary>
+	Transform Body { get; }
+
+	/// <summary>1 standing up, less when crouched. Nothing when the game does not know.</summary>
+	float? Upright { get; }
+
+	/// <summary>Our own player's hands and state now. Only asked when the player is not a proxy.</summary>
+	VrcHands ReadHands();
+
+	/// <summary>The hands as the owner last shared them, the same on every peer.</summary>
+	VrcHands SharedHands { get; }
+
+	/// <summary>The owner shares its hands: a synced value, at most an <see cref="int"/>.</summary>
+	void ShareHands( VrcHands hands );
+
+	/// <summary>The synced parameters as the owner last shared them, the text <see cref="VrcParameterSync"/> writes.</summary>
+	string SharedParameters { get; }
+
+	/// <summary>The owner shares its synced parameters, up to ten times a second while a slider moves.</summary>
+	void ShareParameters( string text );
+}
+
+/// <summary>What the others are told of a player's hands and of what they are doing, in one number.</summary>
+public readonly record struct VrcHands( int Left, int Right, float LeftWeight, float RightWeight, bool Grounded, bool Seated, bool Away, bool Muted, bool InVR )
+{
+	/// <summary>Three bits for each gesture, four for each weight, one for each of the others.</summary>
+	public int Pack()
+	{
+		var packed = (Left & 7) | ((Right & 7) << 3);
+		packed |= (int)MathF.Round( LeftWeight.Clamp( 0f, 1f ) * 15f ) << 6;
+		packed |= (int)MathF.Round( RightWeight.Clamp( 0f, 1f ) * 15f ) << 10;
+		return packed | (Grounded ? 1 << 14 : 0) | (Seated ? 1 << 15 : 0) | (Away ? 1 << 16 : 0) | (Muted ? 1 << 17 : 0) | (InVR ? 1 << 18 : 0);
+	}
+
+	public static VrcHands Unpack( int packed )
+	{
+		return new VrcHands( packed & 7, (packed >> 3) & 7, ((packed >> 6) & 15) / 15f, ((packed >> 10) & 15) / 15f,
+			(packed & 1 << 14) != 0, (packed & 1 << 15) != 0, (packed & 1 << 16) != 0, (packed & 1 << 17) != 0, (packed & 1 << 18) != 0 );
+	}
+}

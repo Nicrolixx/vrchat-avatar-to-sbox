@@ -1,7 +1,6 @@
 # Development
 
-How the repository is laid out, how to test a change, how the `.unitypackage` is built and how a version is
-released. For people who change the exporter or the runtime.
+How the repository is laid out, how to test a change, and how a version is built and released. For people who change the exporter or the runtime.
 
 ## Layout
 
@@ -14,25 +13,39 @@ The repository root is the Unity package itself, so the Package Manager can inst
 | `Sbox/` | The files installed in the s&box project, each with a `.txt` suffix: `Assets/shaders/avatar/vrc_toon.shader.txt` and `Code/Avatar/*.cs.txt` |
 | `Documentation~/` | These pages. Unity ignores folders whose name ends with `~` |
 | `Tools~/build_unitypackage.py` | Builds the `.unitypackage` |
+| `Tools~/build_vpm.py` | Builds the `.zip` and the listing for the VRChat Creator Companion |
+| `Tests~/` | Tests of the window and the export, to copy into a throwaway project |
 | `*.meta` | Unity's asset ids. They are committed: a package installed from git is read-only, and Unity cannot create them there |
 
 The exporter, file by file:
 
 | File | Role |
 | --- | --- |
-| `ExportWindow.cs` | The window (Tools > VRChat to s&box > Export Avatar) |
+| `ExportWindow.cs`, `.Main.cs`, `.Advanced.cs`, `.Result.cs` | The window (UI Toolkit): its life, its first page, the advanced part, what follows an export |
+| `Ui.cs`, `UI/ExportWindow.uss` | What the window is made of, and its looks in Unity's dark and light skins |
+| `Texts.cs`, `MaterialTexts.cs` | Every word of the window in English and French; the French of what a material lost |
+| `AvatarFacts.cs`, `AvatarChecks.cs` | What can be said of an avatar without building it, with the size to expect; the checks made of it |
+| `AvatarChoices.cs` | What was chosen for each avatar, in the editor preferences |
+| `AvatarStudio.cs`, `AvatarPicture.cs` | A still copy of the avatar in a scene of its own, and the pictures taken of it |
+| `ExportProgress.cs` | The steps, the progress bar with Cancel, and `ExportWorkspace`: what an export needs only while it runs |
+| `ReportText.cs` | The report in plain words |
+| `UpdateCheck.cs` | Looks once a day whether a newer version is in the listing |
 | `BatchExport.cs` | The command line entry point |
-| `ExportSettings.cs` | The options, and `ExportReport` |
-| `AvatarExporter.cs` | The export itself: runs the steps below in order, installs the s&box files |
+| `ExportSettings.cs` | The options, `MenuControl` and `ExportReport` |
+| `AvatarExporter.cs` | The export itself: runs the steps in order, installs the s&box files |
+| `GameFolder.cs`, `AvatarServer.cs` | Where a bundle goes: a game of this machine, an avatar server |
 | `AvatarPreprocessor.cs` | Copies the avatar, removes optimizers, calls the VRChat build hooks |
 | `AnimatorDefaults.cs` | Plays the FX controller to its resting state |
-| `AvatarData.cs` | Humanoid bone map, view point, visemes, blink, PhysBones and colliders: writes the `.vrcav` |
+| `Animator*.cs`, `MenuReader.cs`, `AvatarUse.cs` | The FX layers, the menu and the parameters, and what of the avatar they can show. See [Toggles, gestures and expressions](expressions.md) |
+| `ContentFilter.cs` | Recognises adult systems: they are never exported |
+| `AvatarData.cs`, `FaceData.cs`, `ConstraintData.cs`, `ContactData.cs`, `BoneSpace.cs` | The description: humanoid bone map, view point, PhysBones, face, constraints, contacts |
 | `ModelBuilder.cs` | Rebakes the meshes, builds the skeleton and the sparse blend shapes |
-| `DmxWriter.cs`, `VmdlWriter.cs` | Write the `.dmx` and the `.vmdl` |
+| `BundleWriter.cs` | Writes a [bundle](bundle-format.md) |
+| `DmxWriter.cs`, `VmdlWriter.cs`, `Vmat.cs` | Write the `.dmx`, the `.vmdl` and the `.vmat` |
 | `MaterialProps.cs` | Reads a material's properties, locked Poiyomi materials included |
-| `MaterialConverter.cs` | Poiyomi, lilToon and generic materials to VRC Toon |
+| `MaterialConverter.cs`, `MaterialConversion*.cs` | Poiyomi, lilToon and generic materials to VRC Toon |
 | `TextureExporter.cs` | Copies or bakes textures |
-| `Vmat.cs`, `Util.cs` | The `.vmat` writer, coordinates, names, reflection helpers |
+| `Util.cs` | Coordinates, names, reflection helpers |
 
 Third-party tools are only reached by reflection (`Util.cs`), so the package compiles without the VRChat SDK,
 VRCFury or NDMF. Keep it that way: no assembly reference, no copied code. VRCFury's licence forbids bundling it.
@@ -47,15 +60,43 @@ them into the s&box project.
 When you change the runtime, edit the `.txt` files here (or edit them in an s&box project and copy them back), and
 export with "Update the toon shader and avatar code in the project" to push them to the project.
 
+## Words
+
+The window has no text of its own: add a key with its English and its French to `Texts.cs`. A check needs three
+(`check.<id>`, `check.<id>.why`, `check.<id>.fix`). What `MaterialConversion` adds to its lists of approximated and
+missing features gets its French in `MaterialTexts.cs`; a phrase without one is shown in English. Reports, logs and the
+command line stay in English.
+
 ## Testing a change
 
-There is no automated test suite. A change is checked by exporting a real avatar:
+### The window and the export
+
+`Tests~/` drives the window on a small robot it makes by itself, without any asset: it looks at an avatar, unticks a toggle, exports
+into a made-up game and a made-up project, then cancels and throws at each of the seven steps. Each time it checks that
+the scene is the same and not marked as changed, that no object or temporary file stays, and that the avatar
+exported before is untouched. It also takes a picture of each page.
+
+1. Make an empty Unity 2022.3 project, with the VRChat SDK in it or without, and the package by its `file:` path.
+2. Copy the content of `Tests~/` into its `Assets/Editor/Tests/`.
+3. Run Unity **with** its window (no `-batchmode`), and leave it alone for a minute:
+
+   ```bash
+   Unity.exe -projectPath <that project> -executeMethod VRChatToSbox.Tests.WindowTests.Run -logFile tests.log
+   ```
+
+It exits with code 0 when all is well. `TestResults/` has `tests.txt` and the pictures: look at them, in both of Unity's
+skins (Preferences > General > Editor Theme, then run it again). `WindowTests.Reload` checks that a copy left by a load
+of the editor's code is taken away. A run that is killed in the middle leaves the window's preferences pointing at the made-up game.
+
+### With an avatar
+
+The robot says nothing about shaders, VRCFury or size. For those, export a real avatar:
 
 1. Reference the package from a VRChat project's `Packages/manifest.json` with a `file:` path, so Unity uses your
    working copy:
 
    ```json
-   "com.nicrolixx.vrchat-avatar-to-sbox": "file:D:/path/to/vrchat-to-sbox-avatar-exporter"
+   "com.nicrolixx.vrchat-avatar-to-sbox": "file:D:/path/to/vrchat-avatar-to-sbox"
    ```
 
 2. Export from the command line into an empty s&box project (a folder with a `.sbproj` file is enough to receive
@@ -69,7 +110,9 @@ There is no automated test suite. A change is checked by exporting a real avatar
 
 3. Compare with an export made before the change. The `.vrcav` and the `.vmat` files are text and can be diffed; the
    `.dmx` contains fresh element ids on every export, so compare the report's counts instead.
-4. Open the s&box project in the editor, check that the model and the materials compile, and wear the avatar in play
+4. `-avatarCheck` in place of an export prints the size to expect. When the way a bundle is packed changes, compare it
+   with the real size and correct the constants at the top of `AvatarFacts.cs`.
+5. Open the s&box project in the editor, check that the model and the materials compile, and wear the avatar in play
    mode.
 
 Things that are easy to break:
@@ -82,7 +125,7 @@ Things that are easy to break:
 ## Building the .unitypackage
 
 ```bash
-python Tools~/build_unitypackage.py            # writes VRChatToSboxAvatarExporter-<version>.unitypackage
+python Tools~/build_unitypackage.py            # writes Release~/VRChatAvatarToSbox-<version>.unitypackage
 ```
 
 The script packs every file Unity would import (not `Documentation~`, `Tools~` or dot files) under
@@ -101,9 +144,38 @@ What the script takes care of, found by comparing with a package exported by Uni
 Check a build by importing it into a new, empty Unity project: the import must bring the files in, the project must
 compile, and the Tools menu must appear.
 
+## Building for the Creator Companion
+
+```bash
+curl -o listing.json https://nicrolixx.github.io/vrchat-avatar-to-sbox/index.json     # not for the first release
+python Tools~/build_vpm.py --listing listing.json
+```
+
+It writes two files into `Release~/`:
+
+- `com.nicrolixx.vrchat-avatar-to-sbox-<version>.zip`, the package with its documentation. The same files
+  always make the same `.zip`.
+- `index.json`, the listing: every version of `listing.json` and this one, with its address on GitHub's releases and its
+  `zipSHA256`. The script refuses to change a version that is already in the listing.
+
+What the Companion reads is in `package.json`: `vpmDependencies`, and `legacyFolders`, with which it takes away a copy
+installed from the `.unitypackage`. Its documentation also asks for the author's e-mail address, which becomes
+public: give it with `--author-email` if the Companion does not take the listing without it.
+
+Not tried yet: the listing in the Companion itself. The `.zip` was unpacked into `Packages/` of a project with the
+VRChat SDK, and the tests above passed there.
+
 ## Releasing
 
-1. Update `version` in `package.json`, `ExporterVersion` in `Editor/AvatarData.cs` and `CHANGELOG.md`.
-2. Run a full export and the `.unitypackage` import check above.
+1. Update `version` in `package.json`, `AvatarExporter.Version` in `Editor/AvatarExporter.cs` and `CHANGELOG.md`.
+2. Run the tests, a full export, and the `.unitypackage` import check above in two projects: one with the VRChat SDK, one
+   without.
 3. Commit, tag `v<version>`, push.
-4. Build the `.unitypackage` and attach it to a GitHub release of that tag.
+4. Build the `.unitypackage`, and the `.zip` with the listing that is online.
+5. Make a GitHub release of that tag and attach the `.unitypackage` and the `.zip`. Their names must not change: the
+   listing points at them.
+6. Put the new `index.json` online, last, so that it never points at a file that is not there yet. The window also reads
+   it, once a day, to say that a newer version is out.
+
+The listing is one file on GitHub Pages. The first time: make an empty branch named `gh-pages`, put `index.json` in it,
+and choose that branch in the repository's Settings > Pages. Afterwards, replace the file in that branch.

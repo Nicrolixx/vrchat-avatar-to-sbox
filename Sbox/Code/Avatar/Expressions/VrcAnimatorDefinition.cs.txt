@@ -1,0 +1,194 @@
+/// <summary>
+/// What plays an avatar's toggles and faces, as the exporter wrote it: VRChat's FX controller, unfolded. It comes from
+/// somebody else's machine, so nothing reads it but <see cref="VrcAnimatorProgram"/>, which checks every number.
+/// </summary>
+public sealed class VrcAnimatorDefinition
+{
+	/// <summary>A state that was left out kept what had been written, so nothing falls back to its default.</summary>
+	public bool Holds { get; set; }
+
+	public List<VrcAnimatorTarget> Targets { get; set; } = new();
+	public List<VrcAnimatorClip> Clips { get; set; } = new();
+
+	/// <summary>The blend trees, each after the ones inside it. A motion's number is a clip's, then a tree's past the last clip.</summary>
+	public List<VrcAnimatorTree> Trees { get; set; } = new();
+	public List<VrcAnimatorLayer> Layers { get; set; } = new();
+}
+
+/// <summary>What a target is: the numbers are the description's.</summary>
+public enum VrcTargetKind
+{
+	Object = 0,
+	Renderer = 1,
+	Morph = 2,
+	Material = 3,
+	Slot = 4,
+	Position = 5,
+	Rotation = 6,
+	Scale = 7,
+	PhysBone = 8,
+	Contact = 9,
+	Constraint = 10,
+	ConstraintWeight = 11,
+	ConstraintFreeze = 12,
+	ConstraintSource = 13,
+	Parameter = 14,
+}
+
+/// <summary>One thing the animations change.</summary>
+public sealed class VrcAnimatorTarget
+{
+	public int Kind { get; set; }
+
+	/// <summary>The object, mesh, morph, bone, PhysBone... by its number in the description.</summary>
+	public int Index { get; set; }
+
+	/// <summary>The material slot, the constraint's source, or 1 for a constraint's second switch.</summary>
+	public int Sub { get; set; }
+
+	public List<float> Default { get; set; } = new();
+
+	/// <summary>The shader parameters a material property is.</summary>
+	public List<VrcAnimatorOutput> Outputs { get; set; } = new();
+}
+
+public sealed class VrcAnimatorOutput
+{
+	public int Material { get; set; }
+	public string Key { get; set; }
+
+	/// <summary>Which of a vector's numbers, -1 for the whole value.</summary>
+	public int Component { get; set; }
+	public float Scale { get; set; } = 1f;
+	public float Offset { get; set; }
+}
+
+public sealed class VrcAnimatorClip
+{
+	public float Length { get; set; } = 1f;
+	public bool Loop { get; set; }
+
+	/// <summary>The targets it holds at one value, and those values one after the other.</summary>
+	public List<int> Fixed { get; set; } = new();
+	public List<float> Values { get; set; } = new();
+	public List<VrcAnimatorCurve> Curves { get; set; } = new();
+}
+
+/// <summary>Points joined by straight lines.</summary>
+public sealed class VrcAnimatorCurve
+{
+	public int Target { get; set; }
+	public List<float> Times { get; set; } = new();
+	public List<float> Values { get; set; } = new();
+}
+
+public sealed class VrcAnimatorTree
+{
+	/// <summary>Simple1D, SimpleDirectional2D, FreeformDirectional2D, FreeformCartesian2D or Direct.</summary>
+	public string Type { get; set; }
+	public int X { get; set; } = -1;
+	public int Y { get; set; } = -1;
+	public bool Normalized { get; set; }
+	public List<VrcAnimatorChild> Children { get; set; } = new();
+}
+
+public sealed class VrcAnimatorChild
+{
+	public int Motion { get; set; } = -1;
+	public float X { get; set; }
+	public float Y { get; set; }
+
+	/// <summary>Its weight in a Direct tree.</summary>
+	public int Parameter { get; set; } = -1;
+	public float Speed { get; set; } = 1f;
+}
+
+public sealed class VrcAnimatorLayer
+{
+	public float Weight { get; set; } = 1f;
+
+	/// <summary>The controller's first layer, whose weight Unity does not look at.</summary>
+	public bool First { get; set; }
+	public bool Additive { get; set; }
+
+	/// <summary>The targets its mask keeps from it.</summary>
+	public List<int> Masked { get; set; } = new();
+
+	/// <summary>Where it starts. A place is a state, or a node past the last state.</summary>
+	public int Start { get; set; }
+	public List<VrcAnimatorState> States { get; set; } = new();
+	public List<VrcAnimatorTransition> Any { get; set; } = new();
+	public List<VrcAnimatorNode> Nodes { get; set; } = new();
+}
+
+/// <summary>The entry or the exit of a state machine: the first choice whose conditions are met, or the default.</summary>
+public sealed class VrcAnimatorNode
+{
+	public int Default { get; set; } = -1;
+	public List<VrcAnimatorTransition> Choices { get; set; } = new();
+}
+
+public sealed class VrcAnimatorState
+{
+	public int Motion { get; set; } = -1;
+
+	/// <summary>Unity's Write Defaults is off: what it does not write stays as it was.</summary>
+	public bool Holds { get; set; }
+	public float Speed { get; set; } = 1f;
+	public int SpeedParameter { get; set; } = -1;
+	public int TimeParameter { get; set; } = -1;
+	public float Offset { get; set; }
+	public int OffsetParameter { get; set; } = -1;
+
+	/// <summary>Who moves the eyes and the mouth from then on: 1 the game, 2 the animations, 0 as before.</summary>
+	public int Eyes { get; set; }
+	public int Mouth { get; set; }
+	public List<VrcAnimatorDriver> Drivers { get; set; } = new();
+	public List<VrcAnimatorLayerControl> Layers { get; set; } = new();
+	public List<VrcAnimatorTransition> Transitions { get; set; } = new();
+}
+
+public sealed class VrcAnimatorTransition
+{
+	public int To { get; set; } = -1;
+
+	/// <summary>The conditions, three numbers each: a parameter, Unity's number for the comparison, what it compares to.</summary>
+	public List<float> If { get; set; } = new();
+	public bool HasExit { get; set; }
+	public float Exit { get; set; }
+
+	/// <summary>In seconds, or in lengths of the state it leaves.</summary>
+	public float Duration { get; set; }
+	public bool Relative { get; set; }
+	public float Offset { get; set; }
+
+	/// <summary>Unity's: 0 none, 1 source, 2 destination, 3 source then destination, 4 destination then source.</summary>
+	public int Interruption { get; set; }
+	public bool Ordered { get; set; }
+	public bool NotToSelf { get; set; }
+}
+
+/// <summary>What VRChat's parameter driver does when a state is entered.</summary>
+public sealed class VrcAnimatorDriver
+{
+	/// <summary>0 set, 1 add, 2 random, 3 copy.</summary>
+	public int Kind { get; set; }
+	public int To { get; set; } = -1;
+	public int From { get; set; } = -1;
+	public bool Local { get; set; }
+	public float Value { get; set; }
+	public float Min { get; set; }
+	public float Max { get; set; } = 1f;
+	public float Chance { get; set; } = 1f;
+	public bool NoRepeat { get; set; }
+
+	/// <summary>For a copy: from where to where in the source, to where to where here.</summary>
+	public List<float> Range { get; set; } = new();
+}
+
+public sealed class VrcAnimatorLayerControl
+{
+	public int Layer { get; set; } = -1;
+	public float Weight { get; set; }
+	public float Time { get; set; }
+}

@@ -15,7 +15,23 @@ public sealed class VrcAvatarBody
 
 		/// <summary>The model's morph for each of the avatar's, -1 where the model has none.</summary>
 		public int[] Morphs { get; init; }
+
+		/// <summary>The avatar's meshes that have a piece in this model, each one body group of it.</summary>
+		public IReadOnlyCollection<int> Renderers { get; init; } = Array.Empty<int>();
+
+		/// <summary>The slots of the meshes whose materials change, with what finds each one's material in the model.</summary>
+		public IReadOnlyList<SlotPlace> Slots { get; init; } = Array.Empty<SlotPlace>();
 	}
+
+	/// <param name="Number">The value of <see cref="SlotAttribute"/> on the slot's material.</param>
+	/// <param name="Outline">Whether it is the hull that draws the slot's outline.</param>
+	public readonly record struct SlotPlace( int Renderer, int Slot, int Number, bool Outline = false );
+
+	/// <summary>The attribute that tells the materials of such slots apart: the engine replaces a model's material by it.</summary>
+	public const string SlotAttribute = "vrc_slot";
+
+	/// <summary>The body group a mesh is in: its first choice is the mesh, its second is nothing.</summary>
+	public static string GroupName( int renderer ) => $"r{renderer}";
 
 	/// <summary>What tells two avatars apart: for a compiled avatar, its file's path.</summary>
 	public string Key { get; init; }
@@ -34,6 +50,44 @@ public sealed class VrcAvatarBody
 
 	/// <summary>The textures made for this avatar alone, which go when it does. A compiled avatar has none.</summary>
 	public IReadOnlyList<Texture> Textures { get; init; }
+
+	/// <summary>The avatar's own pictures by their number in its bundle: what a menu's icon refers to.</summary>
+	public IReadOnlyList<Texture> Pictures { get; init; } = Array.Empty<Texture>();
+
+	/// <summary>The avatar's materials by their number, for a mesh to change to. None for a compiled avatar.</summary>
+	public IReadOnlyList<Material> Materials { get; init; } = Array.Empty<Material>();
+
+	/// <summary>Each material as the hull of its outline is drawn with it. All null when the avatar has no outline.</summary>
+	public IReadOnlyList<Material> Outlines { get; init; } = Array.Empty<Material>();
+
+	/// <summary>What each material was made from.</summary>
+	public IReadOnlyList<VrcAvatarBundle.MaterialData> MaterialData { get; init; } = Array.Empty<VrcAvatarBundle.MaterialData>();
+
+	/// <summary>The value a material's parameter was exported with, or nothing when it has no such parameter.</summary>
+	public VrcAvatarBundle.Entry? MaterialValue( int material, string key )
+	{
+		if ( material < 0 || material >= MaterialData.Count ) return null;
+
+		foreach ( var entry in MaterialData[material].Entries )
+		{
+			if ( entry.Key == key ) return entry;
+		}
+
+		return null;
+	}
+
+	/// <summary>Writes a parameter to a copy of one of the materials, as the kind of value it is.</summary>
+	public void SetMaterialValue( int material, Material copy, string key, Vector4 value )
+	{
+		switch ( MaterialValue( material, key )?.Kind )
+		{
+			case VrcAvatarBundle.EntryKind.Feature: copy.SetFeature( key, value.x >= 0.5f ? 1 : 0 ); break;
+			case VrcAvatarBundle.EntryKind.Float: copy.Set( key, value.x ); break;
+			case VrcAvatarBundle.EntryKind.Int: copy.Set( key, (int)value.x ); break;
+			case VrcAvatarBundle.EntryKind.Bool: copy.Set( key, value.x >= 0.5f ); break;
+			case VrcAvatarBundle.EntryKind.Vector: copy.Set( key, value ); break;
+		}
+	}
 
 	readonly Dictionary<string, int> _bones = new( StringComparer.OrdinalIgnoreCase );
 
@@ -144,6 +198,41 @@ public sealed class VrcAvatarInfo
 
 	public List<VrcPhysBoneColliderDefinition> Colliders { get; set; } = new();
 
+	public List<VrcConstraintDefinition> Constraints { get; set; } = new();
+
+	public List<VrcContactDefinition> Contacts { get; set; } = new();
+
+	/// <summary>The shapes every avatar has on its head, torso, hands, fingers and feet.</summary>
+	public List<VrcContactDefinition> Body { get; set; } = new();
+
+	/// <summary>The morph, or the bone, of a mouth that only opens and closes.</summary>
+	public string JawMorph { get; set; }
+	public VrcJawDefinition Jaw { get; set; }
+
+	/// <summary>How each eye and each eyelid made of bones turns. Empty when the avatar has no such settings.</summary>
+	public List<VrcEyeTurnDefinition> EyeTurns { get; set; } = new();
+	public List<VrcEyelidDefinition> Eyelids { get; set; } = new();
+
+	/// <summary>VRChat's two sliders: how long the eyes hold a look, and how much they dart and blink.</summary>
+	public float EyeConfidence { get; set; } = 0.5f;
+	public float EyeExcitement { get; set; } = 0.5f;
+
+	public List<VrcHeadChopDefinition> HeadChop { get; set; } = new();
+
+	/// <summary>What can be switched on and off, and the avatar's meshes. Empty for an avatar that never changes.</summary>
+	public List<VrcObjectDefinition> Objects { get; set; } = new();
+	public List<VrcRendererDefinition> Renderers { get; set; } = new();
+
+	/// <summary>The weight each morph starts at.</summary>
+	public List<float> MorphDefaults { get; set; } = new();
+
+	/// <summary>The avatar's parameters, and its menus: the first one is the one that opens.</summary>
+	public List<VrcParameterDefinition> Parameters { get; set; } = new();
+	public List<VrcMenuDefinition> Menus { get; set; } = new();
+
+	/// <summary>What the parameters do to the avatar. None for an avatar that never changes.</summary>
+	public VrcAnimatorDefinition Animator { get; set; }
+
 	/// <summary>
 	/// The description of a compiled avatar.
 	/// </summary>
@@ -163,6 +252,16 @@ public sealed class VrcAvatarInfo
 			LookDownMorph = definition.LookDownMorph,
 			PhysBones = definition.PhysBones ?? new(),
 			Colliders = definition.Colliders ?? new(),
+			Constraints = definition.Constraints ?? new(),
+			Contacts = definition.Contacts ?? new(),
+			Body = definition.Body ?? new(),
+			JawMorph = definition.JawMorph,
+			Jaw = definition.Jaw,
+			EyeTurns = definition.EyeTurns ?? new(),
+			Eyelids = definition.Eyelids ?? new(),
+			EyeConfidence = definition.EyeConfidence,
+			EyeExcitement = definition.EyeExcitement,
+			HeadChop = definition.HeadChop ?? new(),
 		};
 	}
 }

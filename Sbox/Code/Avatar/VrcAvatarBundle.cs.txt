@@ -22,7 +22,8 @@ public sealed class VrcBundleException : Exception
 /// </summary>
 public sealed class VrcAvatarBundle
 {
-	public const int Version = 1;
+	/// <summary>What the exporter writes today. Version 1, of avatars that never change, is still read.</summary>
+	public const int Version = 2;
 
 	public const int MaxBones = 4096;
 	public const int MaxMaterials = 512;
@@ -30,6 +31,7 @@ public sealed class VrcAvatarBundle
 	public const int MaxTextures = 512;
 	public const int MaxTextureSize = 8192;
 	public const int MaxMorphs = 4096;
+	public const int MaxInfoBytes = 16 * 1024 * 1024;
 	public const int MaxVertices = 4_000_000;
 	public const int MaxIndices = 24_000_000;
 
@@ -42,6 +44,9 @@ public sealed class VrcAvatarBundle
 	/// </summary>
 	public const int MaxModelBones = 256;
 
+	/// <summary>How many of the avatar's meshes one model holds: each is a body group, and a model has 64 choices of those.</summary>
+	const int MaxModelRenderers = 30;
+
 	// The engine keeps a mesh's morphs in one texture: 512 vertices a row, two rows a morph
 	const int MorphAtlasRows = 32767;
 	const int MorphAtlasWidth = 512;
@@ -52,6 +57,8 @@ public sealed class VrcAvatarBundle
 		[VertexLayout.Normal] public Vector3 Normal;
 		[VertexLayout.Tangent] public Vector4 Tangent;
 		[VertexLayout.TexCoord] public Vector2 Uv;
+		[VertexLayout.TexCoord( 1 )] public Vector2 Uv2;
+		[VertexLayout.Color] public Color32 Color;
 		[VertexLayout.BlendIndices] public Color32 Bones;
 		[VertexLayout.BlendWeight] public Color32 Weights;
 	}
@@ -95,6 +102,10 @@ public sealed class VrcAvatarBundle
 	public sealed class PartData
 	{
 		public int Material;
+
+		/// <summary>The mesh it is a piece of, and the mesh's material slot. -1 in an avatar of version 1.</summary>
+		public int Renderer = -1;
+		public int Slot = -1;
 
 		/// <summary>The skeleton's bones the part is skinned to.</summary>
 		public int[] Palette;
@@ -162,9 +173,9 @@ public sealed class VrcAvatarBundle
 		}
 
 		var version = BinaryPrimitives.ReadUInt16LittleEndian( file.AsSpan( 8 ) );
-		if ( version != Version )
+		if ( version is not (1 or Version) )
 		{
-			throw new VrcBundleException( $"The avatar's bundle is of version {version}, this game reads version {Version}: update the game or export the avatar again." );
+			throw new VrcBundleException( $"The avatar's bundle is of version {version}, this game reads versions 1 to {Version}: update the game or export the avatar again." );
 		}
 
 		var count = BinaryPrimitives.ReadUInt16LittleEndian( file.AsSpan( 10 ) );
@@ -194,11 +205,12 @@ public sealed class VrcAvatarBundle
 		byte[] Section( string tag ) => sections.TryGetValue( tag, out var bytes ) ? bytes : throw new VrcBundleException( $"The avatar's bundle has no {tag} section." );
 
 		var bundle = new VrcAvatarBundle();
+		if ( Section( "INFO" ).Length > MaxInfoBytes ) throw new VrcBundleException( "The avatar's description is too large." );
 		bundle.InfoJson = System.Text.Encoding.UTF8.GetString( Section( "INFO" ) );
 		bundle.ReadSkeleton( new Reader( Section( "SKEL" ), "skeleton" ) );
 		bundle.ReadTextures( new Reader( Section( "TEXS" ), "textures" ) );
 		bundle.ReadMaterials( new Reader( Section( "MATS" ), "materials" ) );
-		bundle.ReadGeometry( new Reader( Section( "GEOM" ), "geometry" ) );
+		bundle.ReadGeometry( new Reader( Section( "GEOM" ), "geometry" ), version );
 		bundle.MakeModels();
 		return bundle;
 	}
@@ -353,7 +365,7 @@ public sealed class VrcAvatarBundle
 		r.End();
 	}
 
-	void ReadGeometry( Reader r )
+	void ReadGeometry( Reader r, int version )
 	{
 		var count = r.U16();
 		if ( count < 1 || count > MaxParts ) throw new VrcBundleException( $"The avatar has {count} parts, this game takes {MaxParts} at most." );
@@ -370,7 +382,9 @@ public sealed class VrcAvatarBundle
 			var vertexCount = r.Count( MaxVertices );
 			var indexCount = r.Count( MaxIndices );
 			var morphs = r.U16();
-			r.U16();
+			var renderer = r.U16();
+			var slot = version >= 2 ? r.U16() : -1;
+			var flags = version >= 2 ? r.U16() : 0;
 
 			vertexTotal += vertexCount;
 			indexTotal += indexCount;
@@ -403,6 +417,25 @@ public sealed class VrcAvatarBundle
 			for ( var i = 0; i < vertexCount; i++ ) vertices[i].Normal = r.Point();
 			for ( var i = 0; i < vertexCount; i++ ) vertices[i].Tangent = new Vector4( r.F32(), r.F32(), r.F32(), r.F32() );
 			for ( var i = 0; i < vertexCount; i++ ) vertices[i].Uv = new Vector2( r.F32(), r.F32() );
+
+			if ( (flags & 2) != 0 )
+			{
+				for ( var i = 0; i < vertexCount; i++ ) vertices[i].Uv2 = new Vector2( r.F32(), r.F32() );
+			}
+			else
+			{
+				for ( var i = 0; i < vertexCount; i++ ) vertices[i].Uv2 = vertices[i].Uv;
+			}
+
+			if ( (flags & 1) != 0 )
+			{
+				var colors = r.Bytes( vertexCount * 4 );
+				for ( var i = 0; i < vertexCount; i++ ) vertices[i].Color = new Color32( colors[i * 4], colors[i * 4 + 1], colors[i * 4 + 2], colors[i * 4 + 3] );
+			}
+			else
+			{
+				for ( var i = 0; i < vertexCount; i++ ) vertices[i].Color = new Color32( 255, 255, 255, 255 );
+			}
 
 			var slots = r.Bytes( vertexCount * 4 );
 			for ( var i = 0; i < vertexCount; i++ )
@@ -461,6 +494,8 @@ public sealed class VrcAvatarBundle
 			Parts[p] = new PartData
 			{
 				Material = material,
+				Renderer = version >= 2 ? renderer : -1,
+				Slot = slot,
 				Palette = palette,
 				Vertices = vertices,
 				Indices = indices,
@@ -481,6 +516,7 @@ public sealed class VrcAvatarBundle
 	{
 		var bones = new List<HashSet<int>>();
 		var parts = new List<List<int>>();
+		var renderers = new List<HashSet<int>>();
 
 		for ( var p = 0; p < Parts.Length; p++ )
 		{
@@ -492,6 +528,7 @@ public sealed class VrcAvatarBundle
 			{
 				var added = palette.Count( x => !bones[m].Contains( x ) );
 				if ( bones[m].Count + added > MaxModelBones || added >= bestAdded ) continue;
+				if ( renderers[m].Count >= MaxModelRenderers && !renderers[m].Contains( Parts[p].Renderer ) ) continue;
 
 				best = m;
 				bestAdded = added;
@@ -501,11 +538,13 @@ public sealed class VrcAvatarBundle
 			{
 				bones.Add( new HashSet<int>() );
 				parts.Add( new List<int>() );
+				renderers.Add( new HashSet<int>() );
 				best = bones.Count - 1;
 			}
 
 			foreach ( var bone in palette ) bones[best].Add( bone );
 			parts[best].Add( p );
+			renderers[best].Add( Parts[p].Renderer );
 		}
 
 		Models = new ModelData[bones.Count];

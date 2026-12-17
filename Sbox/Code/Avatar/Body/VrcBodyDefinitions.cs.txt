@@ -1,0 +1,180 @@
+/// <summary>
+/// A constraint of the avatar, VRChat's or Unity's: it holds a bone by others. The numbers are Unity's own - angles in
+/// degrees, directions and offsets in Unity's axes (x right, y up, z forward) - with the lengths in units.
+/// </summary>
+public class VrcConstraintDefinition
+{
+	/// <summary>Position, Rotation, Scale, Parent, Aim or LookAt.</summary>
+	public string Type { get; set; }
+
+	/// <summary>The switchable object it is on or under, -1 when it is always there.</summary>
+	public int Object { get; set; } = -1;
+
+	public bool Enabled { get; set; } = true;
+
+	/// <summary>The bone it holds.</summary>
+	public string Bone { get; set; }
+
+	public float Weight { get; set; } = 1f;
+
+	/// <summary>It copies what its sources do against their parents, not where they are.</summary>
+	public bool Local { get; set; }
+
+	/// <summary>It stays where it is in the world.</summary>
+	public bool Freeze { get; set; }
+
+	/// <summary>Once it is let go of the world, it keeps its place against its sources.</summary>
+	public bool Rebake { get; set; }
+
+	/// <summary>Where the bone is against its parent without the constraint, and what is added to the sources.</summary>
+	public Vector3 PositionAtRest { get; set; }
+	public Vector3 PositionOffset { get; set; }
+
+	/// <summary>The axes it holds: "xyz", "xz"... The others stay free.</summary>
+	public string PositionAxes { get; set; } = "";
+
+	public Vector3 RotationAtRest { get; set; }
+	public Vector3 RotationOffset { get; set; }
+	public string RotationAxes { get; set; } = "";
+
+	public Vector3 ScaleAtRest { get; set; } = Vector3.One;
+	public Vector3 ScaleOffset { get; set; } = Vector3.One;
+	public string ScaleAxes { get; set; } = "";
+
+	/// <summary>The scale the bone had when it was exported, and its parent's in the world: the skeleton has none.</summary>
+	public Vector3 ScaleExported { get; set; } = Vector3.One;
+	public Vector3 ParentScale { get; set; } = Vector3.One;
+
+	public Vector3 AimAxis { get; set; }
+	public Vector3 UpAxis { get; set; }
+
+	/// <summary>What keeps an aim from rolling: SceneUp, ObjectUp, ObjectRotationUp, Vector or None.</summary>
+	public string Up { get; set; }
+	public Vector3 UpVector { get; set; }
+	public string UpBone { get; set; }
+
+	public float Roll { get; set; }
+	public bool UseUpBone { get; set; }
+
+	public List<VrcConstraintSourceDefinition> Sources { get; set; } = new();
+}
+
+public class VrcConstraintSourceDefinition
+{
+	/// <summary>The bone, or nothing for a place that never moves: the middle of the world.</summary>
+	public string Bone { get; set; }
+
+	/// <summary>The source is the avatar itself.</summary>
+	public bool Avatar { get; set; }
+
+	public float Weight { get; set; } = 1f;
+
+	/// <summary>A parent constraint's offset from this source.</summary>
+	public Vector3 Position { get; set; }
+	public Vector3 Rotation { get; set; }
+
+	/// <summary>The scale the source had when it was exported - in the world, or against its parent for a local constraint -
+	/// and its parent's in the world: the skeleton has none.</summary>
+	public Vector3 Scale { get; set; } = Vector3.One;
+	public Vector3 ParentScale { get; set; } = Vector3.One;
+}
+
+/// <summary>
+/// A contact of the avatar: a shape that touches the receivers with one of its tags, or a receiver, which sets one of the
+/// avatar's parameters. The places are in the model's space with the avatar at rest.
+/// </summary>
+public class VrcContactDefinition
+{
+	/// <summary>For the shapes every avatar has: Head, Torso, HandL, FingerIndexR, FootL...</summary>
+	public string Part { get; set; }
+
+	public bool Receiver { get; set; }
+
+	/// <summary>The switchable object it is on or under, -1 when it is always there.</summary>
+	public int Object { get; set; } = -1;
+
+	public bool Enabled { get; set; } = true;
+
+	/// <summary>It works on the machine of the player who wears the avatar only.</summary>
+	public bool LocalOnly { get; set; }
+
+	/// <summary>Sphere, Capsule or Box.</summary>
+	public string Shape { get; set; }
+
+	public string Bone { get; set; }
+	public float Radius { get; set; }
+
+	/// <summary>A capsule's whole length, caps included.</summary>
+	public float Height { get; set; }
+
+	/// <summary>A box's size along Unity's x, y and z.</summary>
+	public Vector3 Size { get; set; }
+
+	public Vector3 Position { get; set; }
+
+	/// <summary>The way a capsule lies, a box's y.</summary>
+	public Vector3 Axis { get; set; } = Vector3.Up;
+
+	/// <summary>The way a box faces, its z.</summary>
+	public Vector3 Front { get; set; } = Vector3.Forward;
+
+	public List<string> Tags { get; set; } = new();
+
+	/// <summary>Whose senders a receiver feels.</summary>
+	public bool AllowSelf { get; set; } = true;
+	public bool AllowOthers { get; set; } = true;
+
+	/// <summary>Constant, OnEnter or Proximity.</summary>
+	public string Type { get; set; }
+
+	/// <summary>A box tells how close a sender is to its front face, not to its middle.</summary>
+	public bool FaceProximity { get; set; }
+
+	public string Parameter { get; set; }
+
+	/// <summary>How fast a sender has to come in, in units a second.</summary>
+	public float MinVelocity { get; set; }
+}
+
+/// <summary>A jaw that opens as the player speaks: its turn from its parent bone.</summary>
+public class VrcJawDefinition
+{
+	public string Bone { get; set; }
+	public Rotation Closed { get; set; }
+	public Rotation Open { get; set; }
+}
+
+/// <summary>How an eye turns from its parent bone to look each way.</summary>
+public class VrcEyeTurnDefinition
+{
+	public string Bone { get; set; }
+	public Rotation Straight { get; set; }
+	public Rotation Up { get; set; }
+	public Rotation Down { get; set; }
+	public Rotation Left { get; set; }
+	public Rotation Right { get; set; }
+}
+
+/// <summary>How an eyelid made of a bone turns from its parent bone.</summary>
+public class VrcEyelidDefinition
+{
+	public string Bone { get; set; }
+	public Rotation Open { get; set; }
+	public Rotation Closed { get; set; }
+	public Rotation Up { get; set; }
+	public Rotation Down { get; set; }
+}
+
+/// <summary>VRCHeadChop: how much of a bone the player who looks out of the head sees.</summary>
+public class VrcHeadChopDefinition
+{
+	public string Bone { get; set; }
+
+	/// <summary>0 hides it, 1 leaves it.</summary>
+	public float Scale { get; set; }
+
+	/// <summary>AlwaysApply, VrOnly or NonVrOnly.</summary>
+	public string When { get; set; }
+
+	public int Object { get; set; } = -1;
+}

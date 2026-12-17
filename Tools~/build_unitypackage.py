@@ -1,6 +1,6 @@
 """Builds the .unitypackage of the exporter from the package's own files.
 
-    python Tools~/build_unitypackage.py [output file]
+    python Tools~/build_unitypackage.py [output file, else in Release~/]
 
 A .unitypackage is a gzipped tar with one folder per asset, named by the asset's GUID, holding `asset` (the file),
 `asset.meta` and `pathname` (where it goes in the project). Unity only reads an archive laid out as its own: GNU tar
@@ -63,7 +63,7 @@ def add_folder(tar, name):
 
 def main():
     version = json.load(io.open(os.path.join(ROOT, "package.json"), encoding="utf-8"))["version"]
-    output = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "VRChatToSboxAvatarExporter-%s.unitypackage" % version)
+    output = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "Release~", "VRChatAvatarToSbox-%s.unitypackage" % version)
 
     entries = [(INSTALL_PATH, FOLDER_META.format(guid=ROOT_GUID).encode("utf-8"), None)]
     for relative, is_folder in assets():
@@ -88,6 +88,7 @@ def main():
             add(tar, guid + "/asset.meta", meta)
             add(tar, guid + "/pathname", path.encode("utf-8"))
 
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
     with io.open(output, "wb") as out:
         with gzip.GzipFile(filename="archtemp.tar", fileobj=out, mode="wb", mtime=NOW) as packed:
             packed.write(raw.getvalue())

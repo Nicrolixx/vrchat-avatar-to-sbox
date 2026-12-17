@@ -1,0 +1,176 @@
+/// <summary>
+/// How much each motion of a blend tree weighs, from where the motions are and where the parameters point: Unity's four
+/// ways of doing it. The weights come to 1.
+/// </summary>
+internal static class VrcBlendTrees
+{
+	public static void Weigh( VrcAnimatorProgram.TreeKind kind, Vector2[] positions, Vector2 at, Span<float> weights )
+	{
+		weights.Clear();
+		if ( weights.Length == 0 ) return;
+
+		switch ( kind )
+		{
+			case VrcAnimatorProgram.TreeKind.Line: Line( positions, at.x, weights ); return;
+			case VrcAnimatorProgram.TreeKind.Simple: Simple( positions, at, weights ); return;
+			case VrcAnimatorProgram.TreeKind.Cartesian: Cartesian( positions, at, weights ); break;
+			default: Directional( positions, at, weights ); break;
+		}
+
+		var sum = 0f;
+		foreach ( var weight in weights ) sum += weight;
+		if ( sum <= 0f ) return;
+		for ( var i = 0; i < weights.Length; i++ ) weights[i] /= sum;
+	}
+
+	static void Line( Vector2[] positions, float value, Span<float> weights )
+	{
+		var last = positions.Length - 1;
+		if ( value <= positions[0].x )
+		{
+			weights[0] = 1f;
+			return;
+		}
+
+		for ( var i = 1; i <= last; i++ )
+		{
+			if ( value >= positions[i].x ) continue;
+
+			var part = (value - positions[i - 1].x) / (positions[i].x - positions[i - 1].x);
+			weights[i - 1] = 1f - part;
+			weights[i] = part;
+			return;
+		}
+
+		weights[last] = 1f;
+	}
+
+	/// <summary>Each motion fades out on the way to every other one.</summary>
+	static void Cartesian( Vector2[] positions, Vector2 at, Span<float> weights )
+	{
+		for ( var i = 0; i < positions.Length; i++ )
+		{
+			var weight = 1f;
+			for ( var j = 0; j < positions.Length; j++ )
+			{
+				var way = positions[j] - positions[i];
+				var from = at - positions[i];
+				weight = MathF.Min( weight, Left( from, way ) );
+			}
+
+			weights[i] = MathF.Max( 0f, weight );
+		}
+	}
+
+	// What is left of a motion this far along the way to another
+	static float Left( Vector2 from, Vector2 way )
+	{
+		var length = way.x * way.x + way.y * way.y;
+		return length > 0f ? 1f - (from.x * way.x + from.y * way.y) / length : 1f;
+	}
+
+	/// <summary>The same, where the way from one motion to another is a difference of length and an angle.</summary>
+	static void Directional( Vector2[] positions, Vector2 at, Span<float> weights )
+	{
+		var reach = Length( at );
+		for ( var i = 0; i < positions.Length; i++ )
+		{
+			var own = Length( positions[i] );
+			var weight = 1f;
+			for ( var j = 0; j < positions.Length; j++ )
+			{
+				var other = Length( positions[j] );
+				if ( j == i || (own <= 0f && other <= 0f) ) continue;
+
+				if ( own <= 0f )
+				{
+					weight = MathF.Min( weight, Left( new Vector2( 2f * reach / other, 0f ), new Vector2( 2f, Angle( positions[j], at ) ) ) );
+				}
+				else if ( other <= 0f )
+				{
+					var angle = Angle( positions[i], at );
+					weight = MathF.Min( weight, Left( new Vector2( (reach - own) / (own * 0.5f), angle ), new Vector2( -2f, angle ) ) );
+				}
+				else if ( reach <= 0f )
+				{
+					// Nowhere is in no direction: the nearest motion is the one
+					weight = MathF.Min( weight, Left( new Vector2( -own, 0f ), new Vector2( other - own, 0f ) ) );
+				}
+				else
+				{
+					var mean = (own + other) * 0.5f;
+					weight = MathF.Min( weight, Left( new Vector2( (reach - own) / mean, Angle( positions[i], at ) ), new Vector2( (other - own) / mean, Angle( positions[i], positions[j] ) ) ) );
+				}
+			}
+
+			if ( own > 0f ) weight = MathF.Min( weight, 1f - MathF.Abs( Angle( positions[i], at ) ) / MathF.PI );
+			weights[i] = MathF.Max( 0f, weight );
+		}
+	}
+
+	/// <summary>The two motions on either side of the point's direction, and the one in the middle.</summary>
+	static void Simple( Vector2[] positions, Vector2 at, Span<float> weights )
+	{
+		var centre = -1;
+		var before = -1;
+		var after = -1;
+		var smallest = float.MaxValue;
+		var largest = float.MinValue;
+		var away = Length( at ) > 0f;
+
+		for ( var i = 0; i < positions.Length; i++ )
+		{
+			if ( Length( positions[i] ) <= 0f )
+			{
+				centre = i;
+				continue;
+			}
+
+			if ( !away ) continue;
+
+			// From nothing to a whole turn, counted from the point's direction
+			var angle = Angle( at, positions[i] );
+			if ( angle < 0f ) angle += MathF.PI * 2f;
+			if ( angle < smallest ) (smallest, after) = (angle, i);
+			if ( angle > largest ) (largest, before) = (angle, i);
+		}
+
+		var rest = 1f;
+		if ( after >= 0 && smallest <= 1e-6f )
+		{
+			var p = positions[after];
+			weights[after] = ((at.x * p.x + at.y * p.y) / (p.x * p.x + p.y * p.y)).Clamp( 0f, 1f );
+			rest = 1f - weights[after];
+		}
+		else if ( after >= 0 )
+		{
+			var p = positions[before];
+			var q = positions[after];
+			var area = p.x * q.y - p.y * q.x;
+
+			// Two that are half a turn apart or more do not reach into what is between them
+			if ( area > 1e-9f )
+			{
+				var a = MathF.Max( 0f, (at.x * q.y - at.y * q.x) / area );
+				var b = MathF.Max( 0f, (p.x * at.y - p.y * at.x) / area );
+				if ( a + b > 1f ) (a, b) = (a / (a + b), b / (a + b));
+				weights[before] = a;
+				weights[after] = b;
+				rest = MathF.Max( 0f, 1f - a - b );
+			}
+		}
+
+		if ( rest <= 0f ) return;
+		if ( centre >= 0 ) weights[centre] += rest;
+		else for ( var i = 0; i < weights.Length; i++ ) weights[i] += rest / weights.Length;
+	}
+
+	static float Length( Vector2 v ) => MathF.Sqrt( v.x * v.x + v.y * v.y );
+
+	/// <summary>From one direction to another, in radians, from minus half a turn to half a turn. None from or to nowhere.</summary>
+	static float Angle( Vector2 from, Vector2 to )
+	{
+		if ( (from.x == 0f && from.y == 0f) || (to.x == 0f && to.y == 0f) ) return 0f;
+		return MathF.Atan2( from.x * to.y - from.y * to.x, from.x * to.x + from.y * to.y );
+	}
+}

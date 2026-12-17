@@ -1,166 +1,291 @@
 /// <summary>
-/// One VRChat PhysBone, simulated: every bone under the root is a point that keeps its distance to its parent, lags
-/// behind the avatar's movement, is pulled back to its rest pose and pushed out of the colliders.
+/// One VRChat PhysBone, simulated. Every bone that swings has one end: its child, the middle of its children, or the tip
+/// the PhysBone adds. The end lags behind the avatar's movement, is drawn back to where the bone rests, held by the
+/// limits, pushed out of the colliders and pulled by the hand that grabbed it; then the bone is turned to point at it.
 ///
-/// The values are VRChat's (pull, spring or momentum, stiffness, gravity, immobile, angle limit, radius), read the way
-/// its documentation describes them; the motion is close to VRChat's, not identical. A hinge or polar limit is held as a
-/// cone, and the limit's rotation is not applied.
+/// The values are VRChat's and mean what its documentation says they do. The motion was compared with the SDK's own in
+/// Unity's play mode: the package's conversion reference says how close it comes.
+///
+/// It moves on in steps of a sixtieth of a second whatever the frame rate, with the avatar's movement spread over them, up
+/// to the first step after the frame, and shows what is between the last two: the same swing at 30 and at 144 frames a
+/// second, and none of it late.
 /// </summary>
 public sealed class VrcPhysBoneChain
 {
-	/// <summary>
-	/// A point of the chain: a bone's origin, or the tip added after a last bone when the PhysBone has an endpoint.
-	/// </summary>
-	struct Particle
+	/// <summary>VRChat moves 256 transforms with one PhysBone at most.</summary>
+	public const int MaxJoints = 512;
+
+	public const float StepTime = 1f / 60f;
+	const int MaxSteps = 4;
+
+	/// <summary>A collider, or somebody's hand, where it is this frame.</summary>
+	public struct Shape
 	{
-		/// <summary>The bone the point is the origin of, -1 for a tip.</summary>
+		/// <summary>The two ends of a capsule's middle line: the same point for a sphere. A point of it, for a plane.</summary>
+		public Vector3 From;
+		public Vector3 To;
+		public float Radius;
+
+		public bool Plane;
+		public Vector3 Normal;
+
+		/// <summary>It keeps the bones inside.</summary>
+		public bool Inside;
+
+		/// <summary>Only the bones' ends touch it, not what is between them.</summary>
+		public bool EndsOnly;
+
+		/// <summary>For a hand: it is the hand of the player who wears the avatar.</summary>
+		public bool Own;
+	}
+
+	struct Joint
+	{
 		public int Bone;
 
-		/// <summary>The point it hangs from, -1 for the root.</summary>
+		/// <summary>The joint it hangs from, -1 for the root.</summary>
 		public int Parent;
 
-		/// <summary>Where it is from its parent bone at rest, in the parent bone's space.</summary>
-		public Vector3 RestLocal;
+		public Vector3 RestPosition;
+		public Rotation RestRotation;
+		public Vector3 RestScale;
 
-		/// <summary>Its rotation from its parent bone at rest.</summary>
-		public Rotation RestLocalRotation;
+		/// <summary>Whether it swings: it has an end. The others only follow.</summary>
+		public bool Swings;
 
+		/// <summary>The end in the bone's space at rest.</summary>
+		public Vector3 End;
+
+		/// <summary>The joint whose place the end is, -1 for a tip or the middle of several.</summary>
+		public int EndJoint;
+
+		// The PhysBone's values for this bone
 		public float Pull;
-		public float Spring;
+		public float Keep;
 		public float Stiffness;
 		public float Gravity;
 		public float GravityFalloff;
+
+		/// <summary>The part of the forces a version 1.0 gravity has.</summary>
+		public float Weight;
+
 		public float Immobile;
 		public float Radius;
-		public float MaxAngle;
+		public float Longest;
+		public float Shortest;
+		public float StretchMotion;
+		public float MaxAngleX;
+		public float MaxAngleZ;
+		public Rotation Limit;
 
-		public Vector3 Position;
-		public Vector3 Previous;
-	}
+		// How it moves
+		public Vector3 At;
+		public Vector3 Velocity;
+		public Vector3 Offset;
 
-	/// <summary>
-	/// A collider in the space of the bone it follows.
-	/// </summary>
-	public struct Collider
-	{
-		public int Bone;
-		public int Shape; // 0 sphere, 1 capsule, 2 plane
-		public float Radius;
-		public float HalfLength;
-		public Vector3 Position;
-		public Vector3 Axis;
-		public bool Inside;
+		/// <summary>The way it rests, and the way gravity alone would hold it, in the root's space.</summary>
+		public Vector3 Still;
+		public Vector3 Hanging;
+
+		/// <summary>The way it pointed at the last two steps in the root's space, and its length against its rest length.</summary>
+		public Vector3 Now;
+		public Vector3 Before;
+		public float LengthNow;
+		public float LengthBefore;
+
+		/// <summary>Where a player left it: the way it points in its own space at rest.</summary>
+		public bool Posed;
+		public Vector3 Pose;
+		public float PoseLength;
 	}
 
 	public readonly VrcPhysBoneDefinition Definition;
 
-	/// <summary>
-	/// The root's bone.
-	/// </summary>
+	/// <summary>Its place in the avatar's description.</summary>
+	public readonly int Number;
+
+	/// <summary>The root's bone.</summary>
 	public readonly int Root;
 
-	readonly Particle[] _particles;
-	readonly int[][] _children;
-	readonly Transform[] _rest;
-	readonly Rotation[] _rotation;
-	readonly List<Collider> _colliders = new();
-	readonly bool _limited;
-	Vector3 _lastRootPosition;
-	Rotation _bindRootRotation;
+	/// <summary>The avatar's colliders it minds, by their numbers.</summary>
+	public int[] Colliders = Array.Empty<int>();
+
+	/// <summary>It has to move even when nothing of it shows: its parameters or a constraint need it.</summary>
+	public bool Needed;
+
+	/// <summary>Constraints hold some of its bones: what hangs from those follows.</summary>
+	public bool Constrained;
+
+	readonly Joint[] _joints = Array.Empty<Joint>();
+	readonly Vector3[] _start = Array.Empty<Vector3>();
+	readonly Rotation[] _turn = Array.Empty<Rotation>();
+	readonly Vector3[] _scale = Array.Empty<Vector3>();
+	readonly int _limit;
+	readonly bool _stretches;
+	readonly bool _swings;
+	readonly bool _falls;
+	readonly float _reach;
+	readonly int _tip = -1;
+
+	/// <summary>The root at the last step and at the last frame, and how far ahead of the frame that step is, in seconds.</summary>
+	Transform _root;
+	Transform _last;
+	float _lead;
+
 	bool _started;
+	bool _worked = true;
 
-	/// <summary>
-	/// The bones the chain moves, the root first.
-	/// </summary>
-	public IEnumerable<int> Bones => _particles.Where( x => x.Bone >= 0 ).Select( x => x.Bone );
+	// The joints from the root to the one a hand holds, and where the hand wants their ends
+	readonly int[] _path = Array.Empty<int>();
+	readonly Vector3[] _goal = Array.Empty<Vector3>();
+	int _pathLength;
 
+	/// <summary>The joint whose end a hand holds, -1 for none, and where that hand has it.</summary>
+	public int Grabbed { get; private set; } = -1;
+	public Vector3 GrabTarget;
+	public bool IsPosed { get; private set; }
+
+	/// <summary>Whether the chain has anything to move.</summary>
+	public bool IsValid => _swings;
+
+	public int JointCount => _joints.Length;
+	public int BoneOf( int joint ) => _joints[joint].Bone;
+
+	/// <summary>How far from its root it can reach, in the model's units.</summary>
+	public float Reach => _reach;
+
+	/// <param name="number">Its place in the avatar's description.</param>
 	/// <param name="parents">Each bone's parent in the model.</param>
 	/// <param name="bindLocal">Each bone's transform from its parent at rest.</param>
 	/// <param name="bindModel">Each bone's transform in the model at rest.</param>
 	/// <param name="boneIndex">A bone's index by its name, -1 when the model has none.</param>
-	public VrcPhysBoneChain( VrcPhysBoneDefinition definition, int[] parents, Transform[] bindLocal, Transform[] bindModel, Func<string, int> boneIndex, HashSet<int> taken )
+	/// <param name="held">The bones that follow the player's body: they are never moved.</param>
+	public VrcPhysBoneChain( VrcPhysBoneDefinition definition, int number, int[] parents, Transform[] bindLocal, Transform[] bindModel, Func<string, int> boneIndex, bool[] held )
 	{
 		Definition = definition;
+		Number = number;
 		Root = boneIndex( definition.Root );
 		if ( Root < 0 ) return;
 
-		var ignored = new HashSet<int>( definition.Ignore.Select( boneIndex ).Where( x => x >= 0 ) );
-		var particles = new List<Particle>();
-		var depths = new List<int>();
-		var particleOfBone = new Dictionary<int, int>();
+		var ignored = new HashSet<int>();
+		foreach ( var name in definition.Ignore ?? new() ) ignored.Add( boneIndex( name ) );
+		if ( ignored.Contains( Root ) ) return;
+
+		var endpoints = new Dictionary<int, Vector3>();
+		foreach ( var (name, offset) in definition.Endpoints ?? new() ) endpoints[boneIndex( name )] = VrcUnitySpace.Safe( offset, 1000f );
 
 		// Bones come parents first, so one pass over them walks the chain from the root down
-		for ( var bone = Root; bone < parents.Length; bone++ )
+		var joints = new List<Joint>();
+		var depths = new List<int>();
+		var jointOf = new Dictionary<int, int>();
+		for ( var bone = Root; bone < parents.Length && joints.Count < MaxJoints; bone++ )
 		{
-			var isRoot = bone == Root;
-			if ( !isRoot && !particleOfBone.ContainsKey( parents[bone] ) ) continue;
-			if ( ignored.Contains( bone ) || (taken.Contains( bone ) && !isRoot) ) continue;
+			var parent = -1;
+			if ( bone != Root && (!jointOf.TryGetValue( parents[bone], out parent ) || ignored.Contains( bone ) || held[bone]) ) continue;
 
-			var parent = isRoot ? -1 : particleOfBone[parents[bone]];
-			particleOfBone[bone] = particles.Count;
-			depths.Add( isRoot ? 0 : depths[parent] + 1 );
-			particles.Add( new Particle
+			jointOf[bone] = joints.Count;
+			depths.Add( parent < 0 ? 0 : depths[parent] + 1 );
+			joints.Add( new Joint
 			{
 				Bone = bone,
 				Parent = parent,
-				RestLocal = bindLocal[bone].Position,
-				RestLocalRotation = bindLocal[bone].Rotation,
+				EndJoint = -1,
+				RestPosition = bindLocal[bone].Position,
+				RestRotation = bindLocal[bone].Rotation,
+				RestScale = Vector3.One,
 			} );
 		}
 
-		// A tip after each last bone gives that bone something to point at
-		var boneCount = particles.Count;
-		for ( var i = 0; i < boneCount; i++ )
+		_joints = joints.ToArray();
+		_start = new Vector3[_joints.Length];
+		_turn = new Rotation[_joints.Length];
+		_scale = new Vector3[_joints.Length];
+		_path = new int[_joints.Length];
+		_goal = new Vector3[_joints.Length];
+		_limit = definition.LimitType switch { "Angle" => 1, "Hinge" => 2, "Polar" => 3, _ => 0 };
+
+		// What each bone swings by: its only child, its first, or the middle of them
+		var children = new int[_joints.Length];
+		var first = new int[_joints.Length];
+		var sum = new Vector3[_joints.Length];
+		for ( var i = 1; i < _joints.Length; i++ )
 		{
-			var bone = particles[i].Bone;
-			if ( particles.Any( x => x.Parent == i ) ) continue;
-
-			var name = definition.Endpoints.Keys.FirstOrDefault( x => boneIndex( x ) == bone );
-			if ( name is null ) continue;
-
-			var offset = bindModel[bone].Rotation.Inverse * definition.Endpoints[name];
-			if ( offset.Length < 0.001f ) continue;
-
-			depths.Add( depths[i] + 1 );
-			particles.Add( new Particle { Bone = -1, Parent = i, RestLocal = offset, RestLocalRotation = Rotation.Identity } );
+			var parent = _joints[i].Parent;
+			if ( children[parent]++ == 0 ) first[parent] = i;
+			sum[parent] += _joints[i].RestPosition;
 		}
 
-		_particles = particles.ToArray();
-		_rest = new Transform[_particles.Length];
-		_rotation = new Rotation[_particles.Length];
-		_children = new int[_particles.Length][];
-		_bindRootRotation = bindModel[Root].Rotation;
-		_limited = definition.LimitType is "Angle" or "Hinge" or "Polar";
-
-		var deepest = Math.Max( 1, depths.Count > 0 ? depths.Max() : 1 );
-		for ( var i = 0; i < _particles.Length; i++ )
+		var deepest = 0;
+		for ( var i = 0; i < _joints.Length; i++ )
 		{
-			var index = i;
-			_children[i] = Enumerable.Range( 0, _particles.Length ).Where( x => _particles[x].Parent == index ).ToArray();
+			ref var joint = ref _joints[i];
+			if ( children[i] == 0 )
+			{
+				if ( endpoints.TryGetValue( joint.Bone, out var tip ) ) joint.End = bindModel[joint.Bone].Rotation.Inverse * tip;
+			}
+			else if ( children[i] == 1 || definition.MultiChild == "First" )
+			{
+				joint.EndJoint = first[i];
+				joint.End = _joints[first[i]].RestPosition;
+			}
+			else if ( definition.MultiChild == "Average" )
+			{
+				joint.End = sum[i] / children[i];
+			}
 
-			var t = (float)depths[i] / deepest;
-			ref var p = ref _particles[i];
-			p.Pull = (definition.Pull * Curve( definition.PullCurve, t )).Clamp( 0f, 1f );
-			p.Spring = (definition.Spring * Curve( definition.SpringCurve, t )).Clamp( 0f, 1f );
-			p.Stiffness = definition.Advanced ? (definition.Stiffness * Curve( definition.StiffnessCurve, t )).Clamp( 0f, 1f ) : 0f;
-			p.Gravity = (definition.Gravity * Curve( definition.GravityCurve, t )).Clamp( -1f, 1f );
-			p.GravityFalloff = (definition.GravityFalloff * Curve( definition.GravityFalloffCurve, t )).Clamp( 0f, 1f );
-			p.Immobile = (definition.Immobile * Curve( definition.ImmobileCurve, t )).Clamp( 0f, 1f );
-			p.Radius = MathF.Max( 0f, definition.Radius * Curve( definition.RadiusCurve, t ) );
-			p.MaxAngle = definition.LimitType == "Polar"
-				? MathF.Max( definition.MaxAngleX * Curve( definition.MaxAngleXCurve, t ), definition.MaxAngleZ * Curve( definition.MaxAngleZCurve, t ) )
-				: definition.MaxAngleX * Curve( definition.MaxAngleXCurve, t );
+			joint.Swings = joint.End.Length > 0.001f && !held[joint.Bone];
+			if ( !joint.Swings ) continue;
+
+			_swings = true;
+			deepest = Math.Max( deepest, depths[i] );
 		}
 
-		foreach ( var bone in Bones ) taken.Add( bone );
+		var reaches = new float[_joints.Length];
+		var still = new Rotation[_joints.Length];
+		for ( var i = 0; i < _joints.Length; i++ )
+		{
+			ref var joint = ref _joints[i];
+			reaches[i] = joint.Parent < 0 ? 0f : reaches[joint.Parent] + joint.RestPosition.Length;
+			still[i] = joint.Parent < 0 ? Rotation.Identity : still[joint.Parent] * joint.RestRotation;
+
+			// A curve goes from the first bone that swings (0) to the last (1)
+			var t = deepest > 0 ? (float)depths[i] / deepest : 0f;
+			var d = definition;
+			var pull = Value( d.Pull, d.PullCurve, t, 0f, 1f );
+			var spring = Value( d.Spring, d.SpringCurve, t, 0f, 1f );
+
+			// Simplified: the spring takes the pull's place. Advanced: the pull brakes the momentum
+			joint.Weight = d.Advanced ? 1f : 1f - spring;
+			joint.Pull = pull * joint.Weight;
+			joint.Keep = MathF.Min( d.Advanced ? spring * (1f - pull) : spring, 0.995f );
+			joint.Stiffness = d.Advanced ? Value( d.Stiffness, d.StiffnessCurve, t, 0f, 1f ) : 0f;
+			joint.Gravity = Value( d.Gravity, d.GravityCurve, t, -1f, 1f );
+			joint.GravityFalloff = Value( d.GravityFalloff, d.GravityFalloffCurve, t, 0f, 1f );
+			joint.Immobile = Value( d.Immobile, d.ImmobileCurve, t, 0f, 1f );
+			joint.Radius = Value( d.Radius, d.RadiusCurve, t, 0f, 400f );
+			joint.Longest = 1f + Value( d.MaxStretch, d.MaxStretchCurve, t, 0f, 10f );
+			joint.Shortest = 1f - Value( d.MaxSquish, d.MaxSquishCurve, t, 0f, 0.99f );
+			joint.StretchMotion = Value( d.StretchMotion, d.StretchMotionCurve, t, 0f, 1f );
+			joint.MaxAngleX = Value( d.MaxAngleX, d.MaxAngleXCurve, t, 0f, 180f );
+			joint.MaxAngleZ = Value( d.MaxAngleZ, d.MaxAngleZCurve, t, 0f, 90f );
+			joint.LengthNow = joint.LengthBefore = 1f;
+			if ( !joint.Swings ) continue;
+
+			joint.Still = joint.Hanging = still[i] * joint.End.Normal;
+			_reach = MathF.Max( _reach, reaches[i] * 1.5f + joint.End.Length * joint.Longest );
+			if ( joint.Longest > 1f || joint.Shortest < 1f ) _stretches = true;
+			if ( joint.Gravity != 0f && joint.GravityFalloff > 0f ) _falls = true;
+
+			var turn = VrcUnitySpace.Safe( d.LimitRotation, 3600f );
+			turn = new Vector3( turn.x * Curve( d.LimitRotationXCurve, t ), turn.y * Curve( d.LimitRotationYCurve, t ), turn.z * Curve( d.LimitRotationZCurve, t ) );
+			joint.Limit = VrcUnitySpace.Between( Vector3.Up, joint.End.Normal ) * VrcUnitySpace.FromLimit( turn );
+
+			// The parameters are about the end of the first branch
+			if ( _tip < 0 || _joints[_tip].EndJoint == i ) _tip = i;
+		}
 	}
 
-	/// <summary>
-	/// Whether the chain has anything to move.
-	/// </summary>
-	public bool IsValid => _particles is { Length: > 1 };
-
-	public void AddCollider( Collider collider ) => _colliders.Add( collider );
+	static float Value( float value, List<float> curve, float t, float least, float most ) => VrcUnitySpace.Safe( value * Curve( curve, t ), least, most );
 
 	/// <summary>
 	/// A curve's value along the chain. The exporter samples a curve at even steps, and writes none for a constant 1.
@@ -168,195 +293,625 @@ public sealed class VrcPhysBoneChain
 	static float Curve( List<float> samples, float t )
 	{
 		if ( samples is null || samples.Count == 0 ) return 1f;
-		if ( samples.Count == 1 ) return samples[0];
+		if ( samples.Count == 1 ) return VrcUnitySpace.Safe( samples[0], -1000f, 1000f, 1f );
 
 		var at = t.Clamp( 0f, 1f ) * (samples.Count - 1);
 		var index = Math.Min( (int)at, samples.Count - 2 );
-		return MathX.Lerp( samples[index], samples[index + 1], at - index );
+		return VrcUnitySpace.Safe( MathX.Lerp( samples[index], samples[index + 1], at - index ), -1000f, 1000f, 1f );
 	}
 
 	/// <summary>
 	/// Forgets the motion: the next step starts from the rest pose.
 	/// </summary>
-	public void Reset() => _started = false;
+	public void Reset()
+	{
+		_started = false;
+		Release( false );
+		IsPosed = false;
+		for ( var i = 0; i < _joints.Length; i++ ) _joints[i].Posed = false;
+	}
+
+	/// <summary>Nothing of it shows: it starts again from rest once something does.</summary>
+	public void Sleep()
+	{
+		if ( _started ) Reset();
+	}
+
+	/// <summary>
+	/// It is switched off. VRChat leaves the bones the way they are, or puts them back when the PhysBone is set to: then, or
+	/// when it never ran, there is nothing to hold and the answer is false.
+	/// </summary>
+	public bool Off()
+	{
+		if ( _worked )
+		{
+			_worked = false;
+			Release( false );
+			if ( Definition.ResetWhenDisabled ) Reset();
+		}
+
+		return _started;
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// Hands
+
+	/// <summary>The joint nearest to a point and within reach of it, -1 for none.</summary>
+	public int Nearest( Vector3 point, float radius, out float distance )
+	{
+		distance = float.MaxValue;
+		if ( !_started || !_worked ) return -1;
+
+		var nearest = -1;
+		for ( var i = 0; i < _joints.Length; i++ )
+		{
+			ref var joint = ref _joints[i];
+			if ( !joint.Swings ) continue;
+
+			var away = (point - Closest( _start[i], joint.At, point )).Length - joint.Radius * _scale[i].x;
+			if ( away > radius || away >= distance ) continue;
+
+			distance = away;
+			nearest = i;
+		}
+
+		return nearest;
+	}
+
+	/// <summary>Where a joint's end is.</summary>
+	public Vector3 EndOf( int joint ) => joint >= 0 && joint < _joints.Length ? _joints[joint].At : Vector3.Zero;
+
+	/// <summary>A hand takes a joint's end: it follows <see cref="GrabTarget"/> until <see cref="Release"/>.</summary>
+	public bool Grab( int joint, Vector3 target )
+	{
+		if ( joint < 0 || joint >= _joints.Length || !_joints[joint].Swings || !VrcUnitySpace.IsFinite( target ) ) return false;
+
+		Grabbed = joint;
+		GrabTarget = target;
+		_pathLength = 0;
+		for ( var i = joint; i >= 0; i = _joints[i].Parent )
+		{
+			_joints[i].Posed = false;
+			if ( _joints[i].Swings ) _path[_pathLength++] = i;
+		}
+
+		// From the root down
+		Array.Reverse( _path, 0, _pathLength );
+		IsPosed = AnyPosed();
+		return true;
+	}
+
+	/// <summary>The hand lets go, and leaves it like that when it poses it.</summary>
+	public void Release( bool pose )
+	{
+		if ( Grabbed < 0 ) return;
+
+		for ( var k = 0; pose && k < _pathLength; k++ )
+		{
+			ref var joint = ref _joints[_path[k]];
+			var rest = joint.Parent < 0 ? Rotation.Identity : TurnInRoot( joint.Parent ) * joint.RestRotation;
+			joint.Posed = true;
+			joint.Pose = rest.Inverse * joint.Now;
+			joint.PoseLength = joint.LengthNow;
+		}
+
+		Grabbed = -1;
+		_pathLength = 0;
+		IsPosed = AnyPosed();
+	}
+
+	/// <summary>How a joint is turned against the root at the last step.</summary>
+	Rotation TurnInRoot( int index )
+	{
+		ref var joint = ref _joints[index];
+		var turn = joint.Parent < 0 ? Rotation.Identity : TurnInRoot( joint.Parent ) * joint.RestRotation;
+		return joint.Swings ? VrcUnitySpace.Between( turn * joint.End.Normal, joint.Now ) * turn : turn;
+	}
+
+	bool AnyPosed()
+	{
+		for ( var i = 0; i < _joints.Length; i++ )
+		{
+			if ( _joints[i].Posed ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>How far the end is turned from where it rests (1 for half a turn), and how much of its stretch and squish it uses.</summary>
+	public void Measure( out float angle, out float stretch, out float squish )
+	{
+		angle = stretch = squish = 0f;
+		if ( _tip < 0 || !_started ) return;
+
+		var rest = Vector3.Zero;
+		var now = Vector3.Zero;
+		var length = 0f;
+		var restLength = 0f;
+		var longest = 0f;
+		var shortest = 0f;
+
+		for ( var i = _tip; i >= 0; i = _joints[i].Parent )
+		{
+			ref var joint = ref _joints[i];
+			if ( !joint.Swings ) continue;
+
+			var size = joint.End.Length;
+			rest += joint.Still * size;
+			now += joint.Now * (size * joint.LengthNow);
+			length += size * joint.LengthNow;
+			restLength += size;
+			longest += size * joint.Longest;
+			shortest += size * joint.Shortest;
+		}
+
+		if ( rest.Length < 0.001f || now.Length < 0.001f ) return;
+
+		angle = Vector3.GetAngle( rest, now ) / 180f;
+		if ( longest > restLength ) stretch = ((length - restLength) / (longest - restLength)).Clamp( 0f, 1f );
+		if ( shortest < restLength ) squish = ((restLength - length) / (restLength - shortest)).Clamp( 0f, 1f );
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// The simulation
 
 	/// <summary>
 	/// Moves the chain on by one frame and writes its bones.
 	/// </summary>
 	/// <param name="root">Where the animation puts the root bone this frame.</param>
-	/// <param name="bindLocal">Each bone's transform from its parent at rest.</param>
-	/// <param name="world">Every bone's world transform: read for the colliders, written for the chain's bones.</param>
-	/// <param name="up">The avatar's up.</param>
-	public void Step( Transform root, Transform[] bindLocal, Transform[] world, Vector3 up, float delta )
+	/// <param name="local">Each bone's transform from its parent, as the animations have it.</param>
+	/// <param name="world">Every bone's world transform: written for the chain's bones.</param>
+	/// <param name="stamp">Marked with <paramref name="frame"/> for every bone that is written.</param>
+	/// <param name="up">The way up.</param>
+	/// <param name="travelled">How far the player went since the last frame, what their body does aside.</param>
+	/// <param name="colliders">The avatar's colliders, by their numbers.</param>
+	/// <param name="hands">The hands around.</param>
+	public void Run( in Transform root, Transform[] local, Transform[] world, int[] stamp, int frame, Vector3 up, Vector3 travelled, float delta, Shape[] colliders, Shape[] hands, int handCount )
 	{
-		var scale = root.Scale.x;
+		_worked = true;
+		if ( Definition.Animated ) Follow( local );
 
-		// The rest pose under the root as it is now
-		_rest[0] = root;
-		for ( var i = 1; i < _particles.Length; i++ )
+		if ( !_started )
 		{
-			ref var p = ref _particles[i];
-			var parent = _rest[p.Parent];
-			_rest[i] = new Transform( parent.PointToWorld( p.RestLocal ), parent.Rotation * p.RestLocalRotation, parent.Scale );
+			_started = true;
+			_root = _last = root;
+			_lead = 0f;
+			Start( root );
 		}
 
-		var moved = root.Position - _lastRootPosition;
-		if ( !_started || moved.Length > 64f * scale || delta <= 0f )
+		var last = _last;
+		_last = root;
+		delta = delta.Clamp( 0f, 1f );
+		var behind = delta - _lead;
+		_lead = -behind;
+
+		if ( behind > 0.0001f )
 		{
-			for ( var i = 0; i < _particles.Length; i++ )
+			var jumped = (root.Position - last.Position).Length > 64f * MathF.Max( 1f, root.Scale.x );
+
+			// A long frame is not made up for: the movement is spread over the few steps there are
+			var step = StepTime;
+			var steps = (int)MathF.Ceiling( (behind - 0.0001f) / StepTime );
+			if ( steps > MaxSteps )
 			{
-				_particles[i].Position = _rest[i].Position;
-				_particles[i].Previous = _rest[i].Position;
+				steps = MaxSteps;
+				step = behind / MaxSteps;
 			}
 
-			_started = true;
-			moved = Vector3.Zero;
+			for ( var s = 1; s <= steps; s++ )
+			{
+				// Where the root is at that moment. A step ends a little after the frame: it goes on the way it went
+				var part = 1f + (step * s - behind) / delta;
+				var at = jumped ? root : new Transform( last.Position + (root.Position - last.Position) * part, VrcUnitySpace.Blend( last.Rotation, root.Rotation, part ), root.Scale );
+				Step( _root, at, up, travelled * (step / delta), jumped && s == 1, colliders, hands, handCount );
+				_root = at;
+			}
+
+			_lead = step * steps - behind;
 		}
 
-		_lastRootPosition = root.Position;
-		_particles[0].Position = root.Position;
-		_particles[0].Previous = root.Position;
+		Write( root, world, stamp, frame, (1f - _lead / StepTime).Clamp( 0f, 1f ) );
+	}
 
-		// The values are per frame at 60 frames a second
-		var frames = (delta * 60f).Clamp( 0.1f, 3f );
+	/// <summary>
+	/// The chain as it was left, on the root where it is now: for a PhysBone that is switched off.
+	/// </summary>
+	public void Hold( in Transform root, Transform[] world, int[] stamp, int frame ) => Write( root, world, stamp, frame, 1f );
 
-		// How far the chain is from the way it stands at rest: gravity falls off as it gets there
-		var upright = Vector3.Dot( root.Rotation * (_bindRootRotation.Inverse * Vector3.Up), up ).Clamp( 0f, 1f );
-
-		for ( var i = 1; i < _particles.Length; i++ )
+	/// <summary>The rest pose is the one the animations hold.</summary>
+	void Follow( Transform[] local )
+	{
+		for ( var i = 1; i < _joints.Length; i++ )
 		{
-			ref var p = ref _particles[i];
-			var anchor = _particles[p.Parent].Position;
-			var length = (_rest[i].Position - _rest[p.Parent].Position).Length;
-			if ( length < 0.0001f )
+			ref var joint = ref _joints[i];
+			var pose = local[joint.Bone];
+			joint.RestPosition = pose.Position;
+			joint.RestRotation = pose.Rotation;
+			joint.RestScale = pose.Scale;
+
+			ref var parent = ref _joints[joint.Parent];
+			if ( parent.EndJoint == i && pose.Position.LengthSquared > 0.000001f ) parent.End = pose.Position;
+		}
+	}
+
+	void Start( in Transform root )
+	{
+		for ( var i = 0; i < _joints.Length; i++ )
+		{
+			ref var joint = ref _joints[i];
+			Place( i, root, 1f );
+			if ( !joint.Swings ) continue;
+
+			joint.Offset = _turn[i] * (_scale[i] * joint.End);
+			joint.At = _start[i] + joint.Offset;
+			joint.Velocity = Vector3.Zero;
+			joint.Now = joint.Before = joint.Still;
+			joint.Hanging = joint.Still;
+			joint.LengthNow = joint.LengthBefore = 1f;
+		}
+	}
+
+	/// <summary>Puts a joint on its parent, not turned by its own swing yet.</summary>
+	void Place( int index, in Transform root, float parentLength )
+	{
+		ref var joint = ref _joints[index];
+		var parent = joint.Parent;
+		if ( parent < 0 )
+		{
+			_start[index] = root.Position;
+			_turn[index] = root.Rotation;
+			_scale[index] = root.Scale;
+			return;
+		}
+
+		var place = _scale[parent] * joint.RestPosition;
+
+		// A bone that got longer takes what hangs from its end along
+		if ( parentLength != 1f ) place += _scale[parent] * _joints[parent].End * (parentLength - 1f);
+
+		_start[index] = _start[parent] + _turn[parent] * place;
+		_turn[index] = _turn[parent] * joint.RestRotation;
+		_scale[index] = _scale[parent] * joint.RestScale;
+	}
+
+	void Step( in Transform last, in Transform root, Vector3 up, Vector3 travelled, bool jumped, Shape[] colliders, Shape[] hands, int handCount )
+	{
+		var old = Definition.Version == 0;
+		var turned = root.Rotation * last.Rotation.Inverse;
+		var rootBack = root.Rotation.Inverse;
+		if ( Grabbed >= 0 ) Lead( last, root );
+		if ( _falls ) Hang( root, rootBack, up );
+
+		var onPath = 0;
+		for ( var i = 0; i < _joints.Length; i++ )
+		{
+			ref var joint = ref _joints[i];
+			Place( i, root, joint.Parent < 0 ? 1f : _joints[joint.Parent].LengthNow );
+			if ( !joint.Swings ) continue;
+
+			joint.Before = joint.Now;
+			joint.LengthBefore = joint.LengthNow;
+
+			var led = onPath < _pathLength && _path[onPath] == i;
+			var start = _start[i];
+			var restOffset = _turn[i] * (_scale[i] * joint.End);
+			var length = restOffset.Length;
+			if ( !(length > 0.00001f) )
 			{
-				p.Position = anchor;
-				p.Previous = anchor;
+				if ( led ) onPath++;
 				continue;
 			}
 
-			// Where the animation would have it, from where its parent ended up
-			var restDirection = (_rest[i].Position - _rest[p.Parent].Position) / length;
-
-			var gravity = p.Gravity * (1f - p.GravityFalloff * upright);
-			var target = restDirection;
-			if ( MathF.Abs( gravity ) > 0.001f )
+			var rest = restOffset / length;
+			if ( joint.Posed )
 			{
-				var down = gravity > 0f ? -up : up;
-				target = Vector3.Slerp( restDirection, down, MathF.Abs( gravity ) ).Normal;
+				joint.Velocity = Vector3.Zero;
+				Settle( ref joint, i, start, _turn[i] * joint.Pose, length, joint.PoseLength, rest, rootBack );
+				continue;
 			}
 
-			var rest = anchor + target * length;
-
-			// Carry on moving, less each frame, and follow the avatar by as much as the bone is immobile
-			var carried = moved * p.Immobile;
-			var velocity = (p.Position - p.Previous) * MathF.Pow( MathF.Min( p.Spring, 0.97f ), frames );
-			p.Previous = p.Position + carried;
-			p.Position += velocity + carried;
-
-			// Back towards the rest pose
-			p.Position += (rest - p.Position) * (1f - MathF.Pow( 1f - p.Pull, frames ));
-
-			if ( p.Stiffness > 0f )
+			// The part of the avatar's movement it does not feel
+			var at = joint.At;
+			if ( jumped ) at = root.Position + turned * (at - last.Position);
+			else if ( joint.Immobile > 0f )
 			{
-				var away = rest - p.Position;
-				var reach = length * (1f - p.Stiffness) * 2f;
-				if ( away.Length > reach ) p.Position += away * ((away.Length - reach) / away.Length);
+				if ( Definition.ImmobileWorld ) at += travelled * joint.Immobile;
+				else at += (root.Position + turned * (at - last.Position) - at) * joint.Immobile;
 			}
 
-			p.Position = Hold( anchor, p.Position, length, restDirection );
-
-			if ( _colliders.Count > 0 )
+			// Where it is drawn to. Version 1.1 turns that towards the ground, in 1.0 gravity is a force of its own
+			var toward = rest;
+			var force = Vector3.Zero;
+			if ( joint.Gravity != 0f )
 			{
-				var radius = p.Radius * scale;
-				foreach ( var collider in _colliders ) p.Position = Collide( collider, world, p.Position, radius );
-				p.Position = Hold( anchor, p.Position, length, restDirection );
+				var down = joint.Gravity > 0f ? -up : up;
+				var gravity = MathF.Abs( joint.Gravity );
+				if ( joint.GravityFalloff > 0f ) gravity *= 1f - joint.GravityFalloff * Vector3.Dot( joint.Hanging, joint.Still ).Clamp( 0f, 1f );
+
+				if ( old ) force = down * (gravity * length * joint.Weight);
+				else toward = Toward( rest, down, gravity );
 			}
 
-			if ( _limited )
+			var goal = start + toward * length;
+			if ( led ) goal = _goal[onPath++];
+
+			var next = at + joint.Velocity * joint.Keep + (goal - at) * joint.Pull + force;
+			if ( joint.Stiffness > 0f ) next += (start + joint.Offset - next) * joint.Stiffness;
+			joint.Velocity = next - at;
+			if ( led ) next += (goal - next) * Definition.GrabMovement.Clamp( 0f, 1f );
+
+			var offset = next - start;
+			var away = offset.Length;
+			var direction = away > 0.0001f ? offset / away : rest;
+
+			var part = 1f;
+			if ( _stretches )
 			{
-				var direction = (p.Position - anchor).Normal;
-				var angle = Vector3.GetAngle( restDirection, direction );
-				if ( angle > p.MaxAngle )
-				{
-					direction = Vector3.Slerp( restDirection, direction, p.MaxAngle / MathF.Max( angle, 0.001f ) ).Normal;
-					p.Position = anchor + direction * length;
-				}
+				// In a hand, it gets as long as the hand wants
+				part = 1f + (away / length - 1f) * (led ? 1f : joint.StretchMotion);
+				part = part.Clamp( joint.Shortest, joint.Longest );
 			}
+
+			var radius = joint.Radius * _scale[i].x;
+			var end = start + direction * (length * part);
+			var touched = false;
+			foreach ( var number in Colliders ) touched |= Collide( colliders[number], start, ref end, radius );
+
+			// The hands do not push what one of them holds
+			for ( var h = 0; h < handCount && Grabbed < 0; h++ ) touched |= Collide( hands[h], start, ref end, radius );
+
+			if ( touched )
+			{
+				offset = end - start;
+				away = offset.Length;
+				if ( away > 0.0001f ) direction = offset / away;
+				if ( _stretches ) part = (away / length).Clamp( joint.Shortest, MathF.Max( part, 1f ) );
+			}
+
+			if ( _limit != 0 ) direction = Hold( joint, _turn[i], direction );
+			Settle( ref joint, i, start, direction, length, part, rest, rootBack );
+		}
+	}
+
+	static Vector3 Toward( Vector3 rest, Vector3 down, float gravity )
+	{
+		var toward = rest * (1f - gravity) + down * gravity;
+		return toward.Length > 0.0001f ? toward.Normal : rest;
+	}
+
+	/// <summary>The joint ends up pointing this way.</summary>
+	void Settle( ref Joint joint, int index, Vector3 start, Vector3 direction, float length, float part, Vector3 rest, Rotation rootBack )
+	{
+		if ( !VrcUnitySpace.IsFinite( direction ) || !float.IsFinite( part ) || !VrcUnitySpace.IsFinite( joint.Velocity ) )
+		{
+			direction = rest;
+			part = 1f;
+			joint.Velocity = Vector3.Zero;
 		}
 
-		// Turn each bone to point at what hangs from it
-		for ( var i = 0; i < _particles.Length; i++ )
+		joint.Offset = direction * (length * part);
+		joint.At = start + joint.Offset;
+		joint.Now = rootBack * direction;
+		joint.LengthNow = part;
+		_turn[index] = VrcUnitySpace.Between( rest, direction ) * _turn[index];
+	}
+
+	/// <summary>
+	/// Where gravity would hold the chain if it did not swing: "gravity falloff" goes by that.
+	/// </summary>
+	void Hang( in Transform root, Rotation rootBack, Vector3 up )
+	{
+		up = rootBack * up;
+		for ( var i = 0; i < _joints.Length; i++ )
 		{
-			ref var p = ref _particles[i];
-			var before = i == 0 ? root.Rotation : _rotation[p.Parent] * p.RestLocalRotation;
-			_rotation[i] = before;
-			if ( p.Bone < 0 ) continue;
+			ref var joint = ref _joints[i];
+			_turn[i] = joint.Parent < 0 ? Rotation.Identity : _turn[joint.Parent] * joint.RestRotation;
+			if ( !joint.Swings ) continue;
 
-			var children = _children[i];
-			var follow = children.Length;
-			if ( i == 0 && children.Length > 1 )
-			{
-				follow = Definition.MultiChild switch { "First" => 1, "Average" => children.Length, _ => 0 };
-			}
+			var rest = _turn[i] * joint.End.Normal;
+			var gravity = MathF.Abs( joint.Gravity ) * (1f - joint.GravityFalloff * Vector3.Dot( joint.Hanging, joint.Still ).Clamp( 0f, 1f ));
+			if ( Definition.Version == 0 ) gravity = gravity * joint.Weight / MathF.Max( 0.0001f, gravity * joint.Weight + joint.Pull );
 
-			if ( follow > 0 )
-			{
-				var from = Vector3.Zero;
-				var to = Vector3.Zero;
-				for ( var c = 0; c < follow; c++ )
-				{
-					from += (before * _particles[children[c]].RestLocal).Normal;
-					to += (_particles[children[c]].Position - p.Position).Normal;
-				}
-
-				if ( from.Length > 0.001f && to.Length > 0.001f )
-					_rotation[i] = Rotation.FromToRotation( from.Normal, to.Normal ) * before;
-			}
-
-			world[p.Bone] = new Transform( p.Position, _rotation[i], root.Scale );
+			joint.Hanging = Toward( rest, joint.Gravity > 0f ? -up : up, gravity );
+			_turn[i] = VrcUnitySpace.Between( rest, joint.Hanging ) * _turn[i];
 		}
 	}
 
 	/// <summary>
-	/// Keeps a point at its distance from its parent.
+	/// Where the ends of the bones above the one a hand holds have to go for it to reach the hand.
 	/// </summary>
-	static Vector3 Hold( Vector3 anchor, Vector3 position, float length, Vector3 fallback )
+	void Lead( in Transform last, in Transform root )
 	{
-		var offset = position - anchor;
-		return anchor + (offset.Length > 0.0001f ? offset.Normal : fallback) * length;
+		// The chain as it is, from where its first bone is now
+		var first = _path[0];
+		var start = _joints[first].At - _joints[first].Offset + (root.Position - last.Position);
+		var total = 0f;
+		for ( var k = 0; k < _pathLength; k++ )
+		{
+			_goal[k] = _joints[_path[k]].At;
+			total += _joints[_path[k]].End.Length * _scale[_path[k]].x;
+		}
+
+		var most = 1f;
+		if ( _stretches ) most = ((GrabTarget - start).Length / MathF.Max( 0.001f, total )).Clamp( 1f, _joints[Grabbed].Longest );
+
+		for ( var pass = 0; pass < 4; pass++ )
+		{
+			_goal[_pathLength - 1] = GrabTarget;
+			for ( var k = _pathLength - 1; k > 0; k-- )
+			{
+				var length = _joints[_path[k]].End.Length * _scale[_path[k]].x * most;
+				_goal[k - 1] = _goal[k] + (_goal[k - 1] - _goal[k]).Normal * length;
+			}
+
+			var from = start;
+			for ( var k = 0; k < _pathLength; k++ )
+			{
+				var length = _joints[_path[k]].End.Length * _scale[_path[k]].x * most;
+				var direction = (_goal[k] - from).Normal;
+				if ( direction.LengthSquared < 0.5f ) direction = Vector3.Down;
+				from = _goal[k] = from + direction * length;
+			}
+		}
 	}
 
-	static Vector3 Collide( in Collider collider, Transform[] world, Vector3 position, float radius )
+	/// <summary>
+	/// Keeps a direction within the limit, which is told from the bone's rest direction: a cone, a fan or a part of a ball.
+	/// </summary>
+	Vector3 Hold( in Joint joint, Rotation turn, Vector3 direction )
 	{
-		var bone = world[collider.Bone];
-		var scale = bone.Scale.x;
-		var center = bone.PointToWorld( collider.Position );
-		var axis = bone.Rotation * collider.Axis;
+		var frame = turn * joint.Limit;
 
-		if ( collider.Shape == 2 )
+		// Unity's axes: y along the bone, x the axis of a hinge
+		var v = VrcUnitySpace.VectorBack( frame.Inverse * direction );
+		const float radians = MathF.PI / 180f;
+		var most = joint.MaxAngleX * radians;
+
+		if ( _limit == 1 )
 		{
-			var depth = Vector3.Dot( position - center, axis ) - radius;
-			return depth < 0f ? position - axis * depth : position;
+			if ( MathF.Acos( v.y.Clamp( -1f, 1f ) ) <= most ) return direction;
+
+			var side = MathF.Sqrt( v.x * v.x + v.z * v.z );
+			var sin = MathF.Sin( most );
+			v = side < 0.00001f ? new Vector3( 0f, MathF.Cos( most ), sin ) : new Vector3( v.x * sin / side, MathF.Cos( most ), v.z * sin / side );
+		}
+		else
+		{
+			var pitch = MathF.Atan2( v.z, v.y );
+			if ( _limit == 2 )
+			{
+				pitch = pitch.Clamp( -most, most );
+				v = new Vector3( 0f, MathF.Cos( pitch ), MathF.Sin( pitch ) );
+			}
+			else
+			{
+				var yaw = MathF.Asin( v.x.Clamp( -1f, 1f ) );
+				var side = joint.MaxAngleZ * radians;
+				if ( MathF.Abs( pitch ) <= most && MathF.Abs( yaw ) <= side ) return direction;
+
+				pitch = pitch.Clamp( -most, most );
+				yaw = yaw.Clamp( -side, side );
+				v = new Vector3( MathF.Sin( yaw ), MathF.Cos( yaw ) * MathF.Cos( pitch ), MathF.Cos( yaw ) * MathF.Sin( pitch ) );
+			}
 		}
 
-		if ( collider.Shape == 1 )
+		return frame * VrcUnitySpace.Vector( v );
+	}
+
+	/// <summary>Pushes a bone, from its start to its end, out of a shape or back into it.</summary>
+	static bool Collide( in Shape shape, Vector3 start, ref Vector3 end, float radius )
+	{
+		if ( shape.Plane )
 		{
-			var along = Vector3.Dot( position - center, axis ).Clamp( -collider.HalfLength * scale, collider.HalfLength * scale );
-			center += axis * along;
+			var depth = Vector3.Dot( end - shape.From, shape.Normal ) - radius;
+			if ( depth >= 0f ) return false;
+
+			end -= shape.Normal * depth;
+			return true;
 		}
 
-		var offset = position - center;
-		var distance = offset.Length;
-		var direction = distance > 0.0001f ? offset / distance : axis;
-
-		if ( collider.Inside )
+		if ( shape.Inside )
 		{
-			var inside = MathF.Max( 0f, collider.Radius * scale - radius );
-			return distance > inside ? center + direction * inside : position;
+			var middle = Closest( shape.From, shape.To, end );
+			var away = end - middle;
+			var room = MathF.Max( 0f, shape.Radius - radius );
+			if ( away.LengthSquared <= room * room ) return false;
+
+			end = middle + away.Normal * room;
+			return true;
 		}
 
-		var outside = collider.Radius * scale + radius;
-		return distance < outside ? center + direction * outside : position;
+		var reach = shape.Radius + radius;
+		var along = 1f;
+		var near = end;
+		Vector3 center;
+		if ( shape.EndsOnly ) center = Closest( shape.From, shape.To, end );
+		else Closest( start, end, shape.From, shape.To, out along, out near, out center );
+
+		// What touches the start of the bone, the one before it has to solve
+		var apart = near - center;
+		var distance = apart.LengthSquared;
+		if ( distance >= reach * reach || along < 0.05f ) return false;
+
+		distance = MathF.Sqrt( distance );
+		var push = distance > 0.0001f ? apart / distance : Vector3.Cross( end - start, shape.To - shape.From + new Vector3( 0.01f, 0.02f, 0.03f ) ).Normal;
+		end += push * ((reach - distance) / MathF.Max( 0.25f, along ));
+		return true;
+	}
+
+	public static Vector3 Closest( Vector3 from, Vector3 to, Vector3 point )
+	{
+		var along = to - from;
+		var squared = along.LengthSquared;
+		if ( squared < 0.000001f ) return from;
+
+		return from + along * (Vector3.Dot( point - from, along ) / squared).Clamp( 0f, 1f );
+	}
+
+	/// <summary>The points of two lines that are nearest to each other.</summary>
+	public static void Closest( Vector3 a, Vector3 b, Vector3 c, Vector3 d, out float s, out Vector3 onFirst, out Vector3 onSecond )
+	{
+		var first = b - a;
+		var second = d - c;
+		var between = a - c;
+		var aa = first.LengthSquared;
+		var ee = second.LengthSquared;
+		var cc = Vector3.Dot( first, between );
+		var f = Vector3.Dot( second, between );
+		var t = 0f;
+
+		if ( aa < 0.000001f )
+		{
+			s = 0f;
+			if ( ee >= 0.000001f ) t = (f / ee).Clamp( 0f, 1f );
+		}
+		else if ( ee < 0.000001f )
+		{
+			s = (-cc / aa).Clamp( 0f, 1f );
+		}
+		else
+		{
+			var bb = Vector3.Dot( first, second );
+			var denominator = aa * ee - bb * bb;
+			s = denominator > 0.000001f ? ((bb * f - cc * ee) / denominator).Clamp( 0f, 1f ) : 1f;
+			t = (bb * s + f) / ee;
+			if ( t < 0f )
+			{
+				t = 0f;
+				s = (-cc / aa).Clamp( 0f, 1f );
+			}
+			else if ( t > 1f )
+			{
+				t = 1f;
+				s = ((bb - cc) / aa).Clamp( 0f, 1f );
+			}
+		}
+
+		onFirst = a + first * s;
+		onSecond = c + second * t;
+	}
+
+	/// <summary>
+	/// The chain's bones this frame: what is between the last two steps, on the root where it is now. That is a copy: it is
+	/// often the very bone that is written first.
+	/// </summary>
+	void Write( Transform root, Transform[] world, int[] stamp, int frame, float part )
+	{
+		for ( var i = 0; i < _joints.Length; i++ )
+		{
+			ref var joint = ref _joints[i];
+			var parentLength = joint.Parent < 0 ? 1f : MathX.Lerp( _joints[joint.Parent].LengthBefore, _joints[joint.Parent].LengthNow, part );
+			Place( i, root, parentLength );
+
+			if ( joint.Swings )
+			{
+				var direction = (joint.Before + (joint.Now - joint.Before) * part).Normal;
+				var rest = (_turn[i] * (_scale[i] * joint.End)).Normal;
+				if ( direction.LengthSquared > 0.5f && rest.LengthSquared > 0.5f ) _turn[i] = VrcUnitySpace.Between( rest, root.Rotation * direction ) * _turn[i];
+			}
+
+			world[joint.Bone] = new Transform( _start[i], _turn[i], _scale[i] );
+			stamp[joint.Bone] = frame;
+		}
 	}
 }

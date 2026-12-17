@@ -1,0 +1,350 @@
+/// <summary>
+/// An avatar's face between its expressions: the eyes look around and at whoever is in front of them, they blink, and the
+/// mouth moves with the player's voice. Each game works that out for itself, nothing of it is sent.
+///
+/// It comes on top of the animations: morphs go to <see cref="VrcAvatarState.FaceMorphs"/>, and what VRChat's tracking
+/// control gives to the animations is left alone.
+/// </summary>
+public sealed class VrcFace
+{
+	/// <summary>The eyes meet somebody's within this distance, and this far from straight ahead.</summary>
+	const float MeetDistance = 200f;
+	const float MeetAngle = 35f;
+
+	static readonly List<Vector3> NoFaces = new();
+
+	struct Turner
+	{
+		public int Bone;
+		public Rotation Straight;
+		public Rotation Up;
+		public Rotation Down;
+		public Rotation Left;
+		public Rotation Right;
+
+		// How far each of those turns, in degrees
+		public float UpAngle;
+		public float DownAngle;
+		public float LeftAngle;
+		public float RightAngle;
+	}
+
+	struct Lid
+	{
+		public int Bone;
+		public Rotation Open;
+		public Rotation Closed;
+		public Rotation Up;
+		public Rotation Down;
+	}
+
+	readonly VrcAvatarInfo _info;
+	readonly VrcAvatarParameters _parameters;
+	readonly int _head;
+	readonly Rotation _headAtRest;
+	readonly Vector3 _eyesInHead;
+	readonly Turner[] _eyes;
+	readonly Lid[] _lids;
+	readonly int _jaw = -1;
+	readonly Rotation _jawClosed;
+	readonly Rotation _jawOpen;
+
+	readonly int _blink;
+	readonly int _lookUp;
+	readonly int _lookDown;
+	readonly int _jawMorph;
+	readonly int[] _visemes;
+	readonly float[] _visemeWeights;
+	readonly int _visemeParameter;
+	readonly int _voiceParameter;
+
+	// Where the eyes look, in degrees from straight ahead: left and up are positive
+	float _yaw;
+	float _pitch;
+	float _wantedYaw;
+	float _wantedPitch;
+	TimeUntil _nextLook;
+	TimeUntil _nextDart;
+	Vector2 _dart;
+	bool _meets;
+
+	TimeUntil _nextBlink;
+	TimeSince _blinkStarted = 10f;
+
+	Voice _voice;
+	TimeSince _voiceSearched = 10f;
+	float _open;
+	float _loud;
+
+	public VrcFace( VrcAvatarBody avatar, VrcAvatarParameters parameters, int head, Vector3 eyesInHead )
+	{
+		_info = avatar.Info;
+		_parameters = parameters;
+		_head = head;
+		_eyesInHead = eyesInHead;
+		if ( head >= 0 ) _headAtRest = avatar.Bind[head].Rotation;
+
+		_blink = avatar.MorphIndex( _info.BlinkMorph );
+		_lookUp = avatar.MorphIndex( _info.LookUpMorph );
+		_lookDown = avatar.MorphIndex( _info.LookDownMorph );
+		_jawMorph = avatar.MorphIndex( _info.JawMorph );
+		_visemes = (_info.Visemes ?? new()).Take( 15 ).Select( avatar.MorphIndex ).ToArray();
+		_visemeWeights = new float[15];
+		_visemeParameter = parameters.IndexOf( "Viseme" );
+		_voiceParameter = parameters.IndexOf( "Voice" );
+
+		_jaw = avatar.BoneIndex( _info.Jaw?.Bone );
+		if ( _jaw >= 0 )
+		{
+			_jawClosed = VrcUnitySpace.Safe( _info.Jaw.Closed );
+			_jawOpen = VrcUnitySpace.Safe( _info.Jaw.Open );
+		}
+
+		var eyes = new List<Turner>();
+		foreach ( var turn in (_info.EyeTurns ?? new()).Take( 8 ) )
+		{
+			var bone = avatar.BoneIndex( turn.Bone );
+			if ( bone < 0 ) continue;
+
+			eyes.Add( Measured( bone, VrcUnitySpace.Safe( turn.Straight ), VrcUnitySpace.Safe( turn.Up ), VrcUnitySpace.Safe( turn.Down ), VrcUnitySpace.Safe( turn.Left ), VrcUnitySpace.Safe( turn.Right ) ) );
+		}
+
+		if ( eyes.Count == 0 )
+		{
+			// An avatar that says nothing of its eyes gets small movements that suit any
+			foreach ( var name in new[] { _info.LeftEye, _info.RightEye } )
+			{
+				var bone = avatar.BoneIndex( name );
+				if ( bone < 0 || avatar.Parents[bone] < 0 ) continue;
+
+				var parent = avatar.Bind[avatar.Parents[bone]].Rotation.Inverse;
+				var still = avatar.Bind[bone].Rotation;
+				eyes.Add( Measured( bone, parent * still, parent * Rotation.FromPitch( -6f ) * still, parent * Rotation.FromPitch( 6f ) * still,
+					parent * Rotation.FromYaw( 9f ) * still, parent * Rotation.FromYaw( -9f ) * still ) );
+			}
+		}
+
+		_eyes = eyes.ToArray();
+		_lids = (_info.Eyelids ?? new()).Take( 8 ).Select( x => new Lid
+		{
+			Bone = avatar.BoneIndex( x.Bone ),
+			Open = VrcUnitySpace.Safe( x.Open ),
+			Closed = VrcUnitySpace.Safe( x.Closed ),
+			Up = VrcUnitySpace.Safe( x.Up ),
+			Down = VrcUnitySpace.Safe( x.Down ),
+		} ).Where( x => x.Bone >= 0 ).ToArray();
+
+		_nextBlink = Game.Random.Float( 1f, 4f );
+	}
+
+	static Turner Measured( int bone, Rotation straight, Rotation up, Rotation down, Rotation left, Rotation right )
+	{
+		return new Turner
+		{
+			Bone = bone,
+			Straight = straight,
+			Up = up,
+			Down = down,
+			Left = left,
+			Right = right,
+			UpAngle = straight.Distance( up ),
+			DownAngle = straight.Distance( down ),
+			LeftAngle = straight.Distance( left ),
+			RightAngle = straight.Distance( right ),
+		};
+	}
+
+	/// <summary>Where the avatar looks from.</summary>
+	public Vector3 EyesOf( VrcAvatarPose pose )
+	{
+		if ( _head < 0 ) return pose.Root.Position + pose.Root.Rotation.Up * 60f;
+
+		var head = pose.World[_head];
+		return head.Position + head.Rotation * (head.Scale * _eyesInHead);
+	}
+
+	/// <summary>
+	/// Works the face out for this frame. The body is posed, the bones under the head are not yet.
+	/// </summary>
+	/// <param name="look">Which way the player looks.</param>
+	/// <param name="faces">Where the faces around are, this one's among them.</param>
+	public void Update( VrcAvatarPose pose, VrcAvatarState state, SkinnedModelRenderer body, Vector3 look, List<Vector3> faces )
+	{
+		Clear( state, _blink );
+		Clear( state, _lookUp );
+		Clear( state, _lookDown );
+		Clear( state, _jawMorph );
+		foreach ( var morph in _visemes ) Clear( state, morph );
+
+		// An animation that has the eyes blinks by itself
+		if ( !state.EyesAnimated )
+		{
+			Look( pose, look, faces );
+			TurnEyes( pose );
+			var closed = Blink();
+			var up = (_pitch / 12f).Clamp( 0f, 1f );
+			var down = (-_pitch / 12f).Clamp( 0f, 1f );
+			Add( state, _blink, closed );
+			Add( state, _lookUp, up * (1f - closed) );
+			Add( state, _lookDown, down * (1f - closed) );
+
+			foreach ( var lid in _lids )
+			{
+				var turn = VrcUnitySpace.Blend( lid.Open, up > 0f ? lid.Up : lid.Down, up > 0f ? up : down );
+				pose.Turn( lid.Bone, VrcUnitySpace.Blend( turn, lid.Closed, closed ) );
+			}
+		}
+
+		Speak( pose, state, body );
+	}
+
+	static void Clear( VrcAvatarState state, int morph )
+	{
+		if ( morph >= 0 ) state.FaceMorphs[morph] = 0f;
+	}
+
+	static void Add( VrcAvatarState state, int morph, float weight )
+	{
+		if ( morph >= 0 ) state.FaceMorphs[morph] = MathF.Max( state.FaceMorphs[morph], weight );
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// The eyes
+
+	void Look( VrcAvatarPose pose, Vector3 look, List<Vector3> faces )
+	{
+		if ( _head < 0 || _eyes.Length == 0 ) return;
+
+		// The head's own straight ahead
+		var head = pose.World[_head].Rotation * _headAtRest.Inverse;
+		var back = head.Inverse;
+		var eyes = EyesOf( pose );
+		var confidence = _info.EyeConfidence.Clamp( 0f, 1f );
+		var excitement = _info.EyeExcitement.Clamp( 0f, 1f );
+
+		var size = pose.Root.Scale.x;
+		var nearest = MeetDistance * MathF.Max( 0.2f, size );
+		var meets = false;
+		var target = Vector3.Zero;
+		foreach ( var face in faces ?? NoFaces )
+		{
+			var toward = face - eyes;
+			var distance = toward.Length;
+			if ( distance < 4f * size || distance > nearest || Vector3.GetAngle( head.Forward, toward ) > MeetAngle ) continue;
+
+			nearest = distance;
+			target = toward;
+			meets = true;
+		}
+
+		if ( _nextLook || (meets && !_meets) )
+		{
+			// A shy one looks away more often, an excited one sooner
+			_meets = meets && Game.Random.Float( 0f, 1f ) < 0.45f + confidence * 0.5f;
+			_nextLook = Game.Random.Float( 0.8f, 2f ) + confidence * Game.Random.Float( 0.5f, 3f ) * (1.3f - excitement);
+
+			if ( !_meets )
+			{
+				// Somewhere near where the player looks, more to the sides than up and down
+				Angles( back * look, out var yaw, out var pitch );
+				_wantedYaw = yaw.Clamp( -25f, 25f ) + Game.Random.Float( -1f, 1f ) * (4f + 8f * excitement);
+				_wantedPitch = pitch.Clamp( -18f, 18f ) + Game.Random.Float( -1f, 1f ) * (2f + 4f * excitement);
+			}
+		}
+
+		if ( !meets ) _meets = false;
+		if ( _meets ) Angles( back * target, out _wantedYaw, out _wantedPitch );
+
+		if ( _nextDart )
+		{
+			_nextDart = Game.Random.Float( 0.25f, 1.6f ) * (1.4f - excitement);
+			_dart = new Vector2( Game.Random.Float( -1.4f, 1.4f ), Game.Random.Float( -0.9f, 0.9f ) );
+		}
+
+		// An eye jumps, it does not glide
+		var part = 1f - MathF.Exp( -Time.Delta * 45f );
+		_yaw += (_wantedYaw + _dart.x - _yaw) * part;
+		_pitch += (_wantedPitch + _dart.y - _pitch) * part;
+	}
+
+	static void Angles( Vector3 direction, out float yaw, out float pitch )
+	{
+		const float degrees = 180f / MathF.PI;
+		yaw = MathF.Atan2( direction.y, direction.x ) * degrees;
+		pitch = MathF.Atan2( direction.z, MathF.Sqrt( direction.x * direction.x + direction.y * direction.y ) ) * degrees;
+	}
+
+	void TurnEyes( VrcAvatarPose pose )
+	{
+		for ( var i = 0; i < _eyes.Length; i++ )
+		{
+			ref var eye = ref _eyes[i];
+			var side = _yaw >= 0f ? Part( eye.Straight, eye.Left, eye.LeftAngle, _yaw ) : Part( eye.Straight, eye.Right, eye.RightAngle, -_yaw );
+			var rise = _pitch >= 0f ? Part( eye.Straight, eye.Up, eye.UpAngle, _pitch ) : Part( eye.Straight, eye.Down, eye.DownAngle, -_pitch );
+			pose.Turn( eye.Bone, VrcUnitySpace.Normal( side * eye.Straight.Inverse * rise ) );
+		}
+	}
+
+	static Rotation Part( Rotation straight, Rotation far, float most, float wanted )
+	{
+		return most < 0.1f ? straight : VrcUnitySpace.Blend( straight, far, (wanted / most).Clamp( 0f, 1f ) );
+	}
+
+	/// <summary>How closed the eyes are.</summary>
+	float Blink()
+	{
+		if ( _nextBlink )
+		{
+			_blinkStarted = 0f;
+			_nextBlink = Game.Random.Float( 2f, 6f ) * (1.4f - 0.8f * _info.EyeExcitement.Clamp( 0f, 1f ));
+		}
+
+		// Shut in a twentieth of a second, open again in a tenth
+		float t = _blinkStarted;
+		return t < 0.05f ? t / 0.05f : t < 0.09f ? 1f : (1f - (t - 0.09f) / 0.1f).Clamp( 0f, 1f );
+	}
+
+	// ----------------------------------------------------------------------------------------------------------------
+	// The mouth
+
+	void Speak( VrcAvatarPose pose, VrcAvatarState state, SkinnedModelRenderer body )
+	{
+		if ( !_voice.IsValid() && _voiceSearched > 1f )
+		{
+			_voiceSearched = 0f;
+			_voice = body.GameObject.Root.GetComponentInChildren<Voice>();
+		}
+
+		IReadOnlyList<float> heard = null;
+		var loud = 0f;
+		if ( _voice.IsValid() && _voice.LastPlayed < 0.5f )
+		{
+			heard = _voice.Visemes;
+			loud = (_voice.Amplitude * 4f).Clamp( 0f, 1f );
+		}
+
+		var blend = (Time.Delta * 18f).Clamp( 0f, 1f );
+		var best = 0;
+		var open = 0f;
+		for ( var i = 0; i < _visemeWeights.Length; i++ )
+		{
+			var wanted = heard is not null && i < heard.Count ? VrcUnitySpace.Safe( heard[i] * 1.6f, 0f, 1f ) : 0f;
+			_visemeWeights[i] += (wanted - _visemeWeights[i]) * blend;
+			if ( _visemeWeights[i] > _visemeWeights[best] ) best = i;
+
+			// The first is silence. The vowels, the last five, open the mouth, the others hardly do
+			if ( i > 0 ) open = MathF.Max( open, _visemeWeights[i] * (i >= 10 ? 1f : 0.4f) );
+		}
+
+		_open += (open - _open) * blend;
+		_loud += (VrcUnitySpace.Safe( loud, 0f, 1f ) - _loud) * blend;
+		_parameters.Set( _visemeParameter, _visemeWeights[best] > 0.08f ? best : 0 );
+		_parameters.Set( _voiceParameter, _loud < 0.005f ? 0f : _loud );
+
+		if ( state.MouthAnimated ) return;
+
+		for ( var i = 0; i < _visemes.Length; i++ ) Add( state, _visemes[i], _visemeWeights[i] );
+		Add( state, _jawMorph, _open );
+		if ( _jaw >= 0 ) pose.Turn( _jaw, VrcUnitySpace.Blend( _jawClosed, _jawOpen, _open ) );
+	}
+}

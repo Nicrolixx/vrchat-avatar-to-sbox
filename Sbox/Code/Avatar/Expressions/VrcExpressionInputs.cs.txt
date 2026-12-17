@@ -1,0 +1,97 @@
+/// <summary>
+/// The parameters VRChat sets by itself, from what the player does here: hands, movement, seats. The lip sync's are the
+/// rig's. An avatar that does not look at one costs nothing for it.
+/// </summary>
+internal sealed class VrcExpressionInputs
+{
+	const float UnitsPerMeter = 39.37f;
+
+	readonly VrcAvatarParameters _parameters;
+	readonly int _gestureLeft, _gestureRight, _weightLeft, _weightRight;
+	readonly int _velocityX, _velocityY, _velocityZ, _speed, _turn;
+	readonly int _upright, _grounded, _seated, _station, _afk, _muted, _vr, _tracking, _local;
+	readonly bool _moves;
+	readonly bool _hands;
+
+	Vector3? _lastPosition;
+	float _lastYaw;
+	Vector3 _velocity;
+	float _turning;
+
+	public VrcExpressionInputs( VrcAvatarParameters parameters )
+	{
+		_parameters = parameters;
+		_gestureLeft = parameters.IndexOf( "GestureLeft" );
+		_gestureRight = parameters.IndexOf( "GestureRight" );
+		_weightLeft = parameters.IndexOf( "GestureLeftWeight" );
+		_weightRight = parameters.IndexOf( "GestureRightWeight" );
+		_velocityX = parameters.IndexOf( "VelocityX" );
+		_velocityY = parameters.IndexOf( "VelocityY" );
+		_velocityZ = parameters.IndexOf( "VelocityZ" );
+		_speed = parameters.IndexOf( "VelocityMagnitude" );
+		_turn = parameters.IndexOf( "AngularY" );
+		_upright = parameters.IndexOf( "Upright" );
+		_grounded = parameters.IndexOf( "Grounded" );
+		_seated = parameters.IndexOf( "Seated" );
+		_station = parameters.IndexOf( "InStation" );
+		_afk = parameters.IndexOf( "AFK" );
+		_muted = parameters.IndexOf( "MuteSelf" );
+		_vr = parameters.IndexOf( "VRMode" );
+		_tracking = parameters.IndexOf( "TrackingType" );
+		_local = parameters.IndexOf( "IsLocal" );
+		_moves = _velocityX >= 0 || _velocityY >= 0 || _velocityZ >= 0 || _speed >= 0 || _turn >= 0;
+		_hands = _gestureLeft >= 0 || _gestureRight >= 0 || _weightLeft >= 0 || _weightRight >= 0 || _grounded >= 0 || _seated >= 0 || _station >= 0 || _afk >= 0 || _muted >= 0 || _vr >= 0;
+	}
+
+	public void Update( IVrcWearer wearer, float delta )
+	{
+		_parameters.Set( _local, wearer.IsProxy ? 0f : 1f );
+		_parameters.Set( _tracking, 3f );
+
+		if ( _hands )
+		{
+			if ( !wearer.IsProxy ) wearer.ShareHands( wearer.ReadHands() );
+
+			var hands = wearer.SharedHands;
+			_parameters.Set( _gestureLeft, hands.Left );
+			_parameters.Set( _gestureRight, hands.Right );
+			_parameters.Set( _weightLeft, hands.LeftWeight );
+			_parameters.Set( _weightRight, hands.RightWeight );
+			_parameters.Set( _grounded, hands.Grounded ? 1f : 0f );
+			_parameters.Set( _seated, hands.Seated ? 1f : 0f );
+			_parameters.Set( _station, hands.Seated ? 1f : 0f );
+			_parameters.Set( _afk, hands.Away ? 1f : 0f );
+			_parameters.Set( _muted, hands.Muted ? 1f : 0f );
+			_parameters.Set( _vr, hands.InVR ? 1f : 0f );
+		}
+
+		if ( _upright >= 0 && wearer.Upright is { } upright ) _parameters.Set( _upright, Step( upright.Clamp( 0f, 1f ), 0.02f ) );
+
+		if ( _moves && delta > 0f ) Move( wearer, delta );
+	}
+
+	// From where the player was a moment ago: what the controller says of its speed is only true for our own
+	void Move( IVrcWearer wearer, float delta )
+	{
+		var body = wearer.Body;
+		var yaw = body.Rotation.Yaw();
+		if ( _lastPosition is { } last && last.Distance( body.Position ) < 500f )
+		{
+			var blend = (delta * 12f).Clamp( 0f, 1f );
+			_velocity = Vector3.Lerp( _velocity, body.Rotation.Inverse * (body.Position - last) / (delta * UnitsPerMeter), blend );
+			_turning = MathX.Lerp( _turning, Angles.NormalizeAngle( yaw - _lastYaw ) / delta, blend );
+		}
+
+		_lastPosition = body.Position;
+		_lastYaw = yaw;
+
+		// In steps, so that standing still is exactly that and the avatar's layers can sleep. Right, up and forward in metres
+		_parameters.Set( _velocityX, Step( -_velocity.y, 0.05f ) );
+		_parameters.Set( _velocityY, Step( _velocity.z, 0.05f ) );
+		_parameters.Set( _velocityZ, Step( _velocity.x, 0.05f ) );
+		_parameters.Set( _speed, Step( _velocity.Length, 0.05f ) );
+		_parameters.Set( _turn, Step( -_turning, 2f ) );
+	}
+
+	static float Step( float value, float step ) => MathF.Round( value / step ) * step;
+}

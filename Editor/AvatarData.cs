@@ -8,13 +8,13 @@ using UnityEngine;
 namespace VRChatToSbox
 {
     /// <summary>
-    /// What the game needs beside the model: which bone is which, the view point, the lip sync and eyelid blend shapes,
-    /// and the PhysBones with their colliders.
+    /// What the game needs beside the model: which bone is which, the view point, the lip sync, the eyes and the eyelids,
+    /// the PhysBones with their colliders, the constraints and the contacts.
     ///
     /// The VRChat SDK's components are read by name, so the exporter compiles without the SDK. Points and directions are
     /// written in the model's space with the avatar at rest; the game turns them into each bone's own space.
     /// </summary>
-    internal sealed class AvatarData
+    internal sealed partial class AvatarData
     {
         public const int CurveSamples = 8;
 
@@ -30,14 +30,21 @@ namespace VRChatToSbox
         public string LookDownShape;
         public Transform LeftEye;
         public Transform RightEye;
+
+        /// <summary>The avatar's PhysBones, in the order of its description. Final once <see cref="Note"/> ran.</summary>
         public readonly List<Component> PhysBones = new List<Component>();
+
+        private GameObject avatar;
+
+        // Everything of the avatar, working now or not; what nothing can switch on is dropped by Note
+        private readonly List<Component> allPhysBones = new List<Component>();
 
         private static readonly string[] VisemeNames = { "sil", "PP", "FF", "TH", "DD", "kk", "CH", "SS", "nn", "RR", "aa", "E", "ih", "oh", "ou" };
 
         /// <summary>Reads the avatar's humanoid bones and its VRChat components.</summary>
         public static AvatarData Collect( GameObject avatar, ExportReport report )
         {
-            var data = new AvatarData();
+            var data = new AvatarData { avatar = avatar };
 
             var animator = avatar.GetComponent<Animator>();
             if ( animator != null && animator.isHuman )
@@ -55,15 +62,97 @@ namespace VRChatToSbox
             if ( data.Descriptor != null ) data.ReadDescriptor( report );
             else report.Warn( "No VRC Avatar Descriptor on the avatar: the view point, visemes and eyelids are left out." );
 
+            var adult = 0;
             foreach ( var component in avatar.GetComponentsInChildren<Component>( true ) )
             {
-                if ( component == null ) continue;
-                if ( !IsActive( component ) ) continue;
-                if ( HasBase( component, "VRCPhysBoneBase" ) ) data.PhysBones.Add( component );
+                if ( component == null || component is Transform || component is Renderer ) continue;
+
+                List<Component> list;
+                if ( HasBase( component, "VRCPhysBoneBase" ) ) list = data.allPhysBones;
+                else if ( IsConstraint( component ) ) list = data.allConstraints;
+                else if ( HasBase( component, "ContactBase" ) ) list = data.allContacts;
+                else if ( component.GetType().Name == "VRCHeadChop" ) list = data.headChops;
+                else continue;
+
+                if ( IsEditorOnly( component.transform, avatar.transform ) ) continue;
+                if ( ContentFilter.IsAdult( component.transform, avatar.transform ) || ( list == data.allContacts && HasAdultTag( component ) ) )
+                {
+                    adult++;
+                    continue;
+                }
+
+                list.Add( component );
             }
 
+            if ( adult > 0 ) report.Info( $"{adult} PhysBones, constraints and contacts of adult systems are left out." );
+            data.Decide( null );
             return data;
         }
+
+        private static bool IsEditorOnly( Transform transform, Transform root )
+        {
+            for ( var t = transform; t != null && t != root; t = t.parent )
+            {
+                if ( t.CompareTag( "EditorOnly" ) ) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Keeps what works now, and what may work later. Without a <paramref name="use"/> the avatar stays as it is.
+        /// </summary>
+        private void Decide( AvatarUse use )
+        {
+            Keep( allPhysBones, PhysBones, use );
+            Keep( allConstraints, Constraints, use );
+            Keep( allContacts, Contacts, use );
+
+            // A constraint is left alone when what it would move is not a part of the avatar
+            Constraints.RemoveAll( c => !CanMove( ConstraintTarget( c ) ) );
+            PhysBones.RemoveAll( p => !CanMove( PhysBoneRoot( p ) ) );
+        }
+
+        private bool CanMove( Transform transform ) => transform != null && transform != avatar.transform && transform.IsUnder( avatar.transform );
+
+        private void Keep( List<Component> from, List<Component> to, AvatarUse use )
+        {
+            to.Clear();
+            foreach ( var component in from )
+            {
+                if ( CanWork( component, use ) ) to.Add( component );
+            }
+        }
+
+        private bool CanWork( Component component, AvatarUse use )
+        {
+            if ( !IsEnabled( component ) && ( use == null || !use.Components.Contains( component ) ) ) return false;
+
+            for ( var t = component.transform; t != null && t != avatar.transform; t = t.parent )
+            {
+                if ( !t.gameObject.activeSelf && ( use == null || !use.Objects.Contains( t ) ) ) return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>Whether a component is switched on, its object aside.</summary>
+        private static bool IsEnabled( Component component )
+        {
+            if ( component is UnityEngine.Animations.IConstraint unity && !unity.constraintActive ) return false;
+            if ( HasBase( component, "VRCConstraintBase" ) && !Reflect.Get( component, "IsActive", true ) ) return false;
+            return !( component is Behaviour behaviour ) || behaviour.enabled;
+        }
+
+        /// <summary>
+        /// The place of a PhysBone, a constraint or a contact in the avatar's description, -1 when it is not there. Asked
+        /// after <see cref="Note"/>.
+        /// </summary>
+        public int PhysBoneIndex( Component component ) => PhysBones.IndexOf( component );
+
+        public int ConstraintIndex( Component component ) => Constraints.IndexOf( component );
+
+        public int ContactIndex( Component component ) => Contacts.IndexOf( component );
 
         private static bool IsActive( Component component )
         {
@@ -86,20 +175,15 @@ namespace VRChatToSbox
             ViewPosition = Reflect.Get( Descriptor, "ViewPosition", Vector3.zero );
             HasViewPosition = ViewPosition != Vector3.zero;
 
-            if ( Reflect.EnumName( Descriptor, "lipSync", "" ) == "VisemeBlendShape" )
-            {
-                VisemeMesh = Reflect.Get<SkinnedMeshRenderer>( Descriptor, "VisemeSkinnedMesh" );
-                var shapes = Reflect.Get<string[]>( Descriptor, "VisemeBlendShapes" );
-                if ( VisemeMesh != null && shapes != null && shapes.Length >= VisemeNames.Length ) VisemeShapes = shapes;
-            }
-
-            if ( VisemeShapes == null ) report.Info( "The avatar's lip sync is not set to viseme blend shapes: no lip sync is exported." );
+            ReadLipSync( report );
+            ReadBodyShapes();
 
             var eyeLook = Reflect.Get( Descriptor, "customEyeLookSettings" );
             if ( eyeLook == null || !Reflect.Get( Descriptor, "enableEyeLook", false ) ) return;
 
             LeftEye = Reflect.Get<Transform>( eyeLook, "leftEye" );
             RightEye = Reflect.Get<Transform>( eyeLook, "rightEye" );
+            ReadEyeLook( eyeLook );
 
             if ( Reflect.EnumName( eyeLook, "eyelidType", "" ) != "Blendshapes" ) return;
             EyelidMesh = Reflect.Get<SkinnedMeshRenderer>( eyeLook, "eyelidsSkinnedMesh" );
@@ -119,12 +203,41 @@ namespace VRChatToSbox
             return index >= 0 && index < mesh.blendShapeCount ? mesh.GetBlendShapeName( index ) : null;
         }
 
+        /// <summary>
+        /// Notes the blend shapes the game sets by itself, and the objects whose being active it asks about. What can work at
+        /// run time is known from here on: the components' places in the description are final.
+        /// </summary>
+        public void Note( GameObject avatar, AvatarUse use )
+        {
+            Decide( use );
+            if ( JawShape != null ) use.AddShape( VisemeMesh, JawShape );
+            foreach ( var component in Constraints.Concat( Contacts ) ) use.Watched.Add( component.transform );
+            if ( VisemeShapes != null ) foreach ( var shape in VisemeShapes ) use.AddShape( VisemeMesh, shape );
+            foreach ( var shape in new[] { BlinkShape, LookUpShape, LookDownShape } ) use.AddShape( EyelidMesh, shape );
+            foreach ( var physBone in PhysBones ) use.Watched.Add( physBone.transform );
+
+            if ( !string.IsNullOrEmpty( BlinkShape ) ) return;
+            foreach ( var renderer in avatar.GetComponentsInChildren<SkinnedMeshRenderer>( true ) )
+            {
+                var mesh = renderer.sharedMesh;
+                if ( mesh == null ) continue;
+                for ( var i = 0; i < mesh.blendShapeCount; i++ )
+                {
+                    if ( BlinkNames.Contains( mesh.GetBlendShapeName( i ), StringComparer.OrdinalIgnoreCase ) ) use.AddShape( renderer, mesh.GetBlendShapeName( i ) );
+                }
+            }
+        }
+
         /// <summary>The transforms that must be bones of the model whether a vertex follows them or not.</summary>
         public IEnumerable<Transform> RequiredBones()
         {
             foreach ( var bone in Humanoid.Values ) yield return bone;
             if ( LeftEye != null ) yield return LeftEye;
             if ( RightEye != null ) yield return RightEye;
+            foreach ( var bone in FaceBones().Concat( ConstraintBones() ).Concat( ContactBones() ) )
+            {
+                if ( bone != null && bone.IsUnder( avatar.transform ) ) yield return bone;
+            }
 
             foreach ( var physBone in PhysBones )
             {
@@ -140,7 +253,7 @@ namespace VRChatToSbox
             if ( !Reflect.Get( physBone, "ignoreOtherPhysBones", true ) ) return ignored;
 
             var root = PhysBoneRoot( physBone );
-            foreach ( var other in PhysBones )
+            foreach ( var other in allPhysBones )
             {
                 if ( other == physBone ) continue;
                 var otherRoot = PhysBoneRoot( other );
@@ -178,20 +291,21 @@ namespace VRChatToSbox
             {
                 foreach ( var pair in model.MorphNames )
                 {
-                    if ( string.Equals( pair.Key, wanted, StringComparison.OrdinalIgnoreCase ) ) return model.MorphName( pair.Key );
+                    if ( string.Equals( pair.Key.Substring( pair.Key.IndexOf( '/' ) + 1 ), wanted, StringComparison.OrdinalIgnoreCase ) ) return model.MorphName( pair.Key );
                 }
             }
 
             return null;
         }
 
-        public string ToJson( ModelData model, string modelPath, string displayName, ExportReport report )
+        /// <param name="more">Writes what else the description holds.</param>
+        public string ToJson( ModelData model, string modelPath, string displayName, ExportReport report, Action<JsonText> more = null )
         {
             var json = new JsonText();
             json.Open();
             json.Value( "Model", modelPath );
             json.Value( "DisplayName", displayName );
-            json.Value( "ExporterVersion", "0.1.0" );
+            json.Value( "ExporterVersion", AvatarExporter.Version );
 
             // The view point: where the avatar's eyes are, which sets the avatar's size in VR
             var view = ViewPosition;
@@ -228,7 +342,7 @@ namespace VRChatToSbox
             var visemes = new List<string>();
             if ( VisemeShapes != null )
             {
-                for ( var i = 0; i < VisemeNames.Length; i++ ) visemes.Add( model.MorphName( VisemeShapes[i] ) ?? "" );
+                for ( var i = 0; i < VisemeNames.Length; i++ ) visemes.Add( model.MorphName( VisemeMesh, VisemeShapes[i] ) ?? "" );
                 if ( visemes.All( string.IsNullOrEmpty ) )
                 {
                     report.Warn( "None of the viseme blend shapes moves a vertex of an exported mesh: no lip sync." );
@@ -237,12 +351,15 @@ namespace VRChatToSbox
             }
 
             json.Strings( "Visemes", visemes );
-            json.Value( "BlinkMorph", model.MorphName( BlinkShape ) ?? GuessBlink( model ) ?? "" );
-            json.Value( "LookUpMorph", model.MorphName( LookUpShape ) ?? "" );
-            json.Value( "LookDownMorph", model.MorphName( LookDownShape ) ?? "" );
+            json.Value( "BlinkMorph", model.MorphName( EyelidMesh, BlinkShape ) ?? GuessBlink( model ) ?? "" );
+            json.Value( "LookUpMorph", model.MorphName( EyelidMesh, LookUpShape ) ?? "" );
+            json.Value( "LookDownMorph", model.MorphName( EyelidMesh, LookDownShape ) ?? "" );
             json.Strings( "Morphs", model.Anonymous ? model.AllMorphNames() : model.MorphNames.Values.OrderBy( n => n, StringComparer.Ordinal ).ToList() );
 
+            WriteFace( json, model );
+
             var colliders = new List<Component>();
+            meshBones = null;
             json.OpenArray( "PhysBones" );
             for ( var i = 0; i < PhysBones.Count; i++ ) WritePhysBone( json, PhysBones[i], model.Anonymous ? "p" + i : PhysBones[i].name, model, colliders, report );
             json.Close();
@@ -251,6 +368,10 @@ namespace VRChatToSbox
             for ( var i = 0; i < colliders.Count; i++ ) WriteCollider( json, colliders[i], model.Anonymous ? "c" + i : colliders[i].name, model );
             json.Close();
 
+            WriteConstraints( json, model );
+            WriteContacts( json, model );
+
+            more?.Invoke( json );
             json.Close();
             return json.ToString();
         }
@@ -265,11 +386,8 @@ namespace VRChatToSbox
         {
             var root = PhysBoneRoot( physBone );
             var rootName = model.BoneName( root );
-            if ( rootName == null )
-            {
-                report.Warn( $"PhysBone '{physBone.name}': its root is not a bone of the model, it is left out." );
-                return;
-            }
+            // An entry is written whatever happens: the others' places would change
+            if ( rootName == null ) report.Warn( $"PhysBone '{physBone.name}': its root is not a bone of the model, it does not move." );
 
             var ignored = Ignored( physBone );
             var chain = Chain( root, ignored ).Where( model.BoneIndex.ContainsKey ).ToList();
@@ -277,7 +395,10 @@ namespace VRChatToSbox
 
             json.OpenObject( null );
             json.Value( "Name", name );
-            json.Value( "Root", rootName );
+            json.Value( "Object", model.Objects != null ? model.Objects.IndexOf( physBone.transform ) : -1 );
+            json.Value( "Enabled", IsEnabled( physBone ) );
+            json.Value( "Root", rootName ?? "" );
+            json.Ints( "Meshes", MeshesUnder( root, model ) );
             json.Strings( "Ignore", ignored.Select( model.BoneName ).Where( n => n != null ).ToList() );
             json.Value( "Version", Reflect.EnumName( physBone, "version", "Version_1_0" ) == "Version_1_1" ? 1 : 0 );
             json.Value( "Advanced", Reflect.EnumName( physBone, "integrationType", "Simplified" ) == "Advanced" );
@@ -314,26 +435,87 @@ namespace VRChatToSbox
             Parameter( json, physBone, "MaxAngleX", "maxAngleX", 45f );
             Parameter( json, physBone, "MaxAngleZ", "maxAngleZ", 45f );
             json.Value( "LimitRotation", V( Reflect.Get( physBone, "limitRotation", Vector3.zero ) ) );
+            foreach ( var axis in new[] { "X", "Y", "Z" } )
+            {
+                json.Floats( "LimitRotation" + axis + "Curve", Num.Sample( Reflect.Get<AnimationCurve>( physBone, "limitRotation" + axis + "Curve" ), CurveSamples ) );
+            }
+
+            Parameter( json, physBone, "MaxStretch", "maxStretch", 0f );
+            Parameter( json, physBone, "MaxSquish", "maxSquish", 0f );
+            Parameter( json, physBone, "StretchMotion", "stretchMotion", 0f );
+
+            Permission( json, physBone, "Collide", "allowCollision", "collisionFilter" );
+            Permission( json, physBone, "Grab", "allowGrabbing", "grabFilter" );
+            Permission( json, physBone, "Pose", "allowPosing", "poseFilter" );
+            json.Value( "SnapToHand", Reflect.Get( physBone, "snapToHand", false ) );
+            json.Value( "GrabMovement", Reflect.Get( physBone, "grabMovement", 0.5f ) );
+            json.Value( "Animated", Reflect.Get( physBone, "isAnimated", false ) );
+            json.Value( "ResetWhenDisabled", Reflect.Get( physBone, "resetWhenDisabled", false ) );
+            json.Value( "Parameter", Reflect.Get<string>( physBone, "parameter" ) ?? "" );
 
             var indices = new List<int>();
-            if ( Reflect.EnumName( physBone, "allowCollision", "True" ) != "False" )
+            // The listed colliders count whatever "Allow Collision" says: that is about the others'
+            foreach ( var collider in Reflect.List<Component>( physBone, "colliders" ) )
             {
-                foreach ( var collider in Reflect.List<Component>( physBone, "colliders" ) )
+                if ( !IsActive( collider ) || !collider.transform.IsUnder( avatar.transform ) ) continue;
+                var index = colliders.IndexOf( collider );
+                if ( index < 0 )
                 {
-                    if ( !IsActive( collider ) ) continue;
-                    var index = colliders.IndexOf( collider );
-                    if ( index < 0 )
-                    {
-                        index = colliders.Count;
-                        colliders.Add( collider );
-                    }
-
-                    indices.Add( index );
+                    index = colliders.Count;
+                    colliders.Add( collider );
                 }
+
+                indices.Add( index );
             }
 
             json.Ints( "Colliders", indices );
             json.Close();
+        }
+
+        // True is everybody, Other leaves the choice to a filter
+        private static void Permission( JsonText json, Component physBone, string name, string field, string filterField )
+        {
+            var allowed = Reflect.EnumName( physBone, field, "True" );
+            var filter = Reflect.Get( physBone, filterField );
+            json.Value( name + "Self", allowed == "True" || ( allowed == "Other" && Reflect.Get( filter, "allowSelf", true ) ) );
+            json.Value( name + "Others", allowed == "True" || ( allowed == "Other" && Reflect.Get( filter, "allowOthers", true ) ) );
+        }
+
+        private List<HashSet<int>> meshBones;
+
+        /// <summary>The meshes that follow a bone or one under it: a PhysBone is not worth moving while none of them shows.</summary>
+        private List<int> MeshesUnder( Transform root, ModelData model )
+        {
+            if ( meshBones == null )
+            {
+                meshBones = new List<HashSet<int>>();
+                foreach ( var mesh in model.Meshes )
+                {
+                    var bones = new HashSet<int>();
+                    for ( var i = 0; i < mesh.BoneIndices.Length; i++ )
+                    {
+                        if ( mesh.BoneWeights[i] > 0f ) bones.Add( mesh.BoneIndices[i] );
+                    }
+
+                    meshBones.Add( bones );
+                }
+            }
+
+            var meshes = new List<int>();
+            if ( !model.BoneIndex.TryGetValue( root, out var first ) ) return meshes;
+
+            var under = new HashSet<int> { first };
+            for ( var i = first + 1; i < model.Bones.Count; i++ )
+            {
+                if ( under.Contains( model.Bones[i].Parent ) ) under.Add( i );
+            }
+
+            for ( var i = 0; i < meshBones.Count; i++ )
+            {
+                if ( meshBones[i].Overlaps( under ) ) meshes.Add( i );
+            }
+
+            return meshes;
         }
 
         private static void Parameter( JsonText json, Component physBone, string name, string field, float fallback )

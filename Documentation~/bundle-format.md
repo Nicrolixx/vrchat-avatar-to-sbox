@@ -2,8 +2,9 @@
 
 With `-avatarBundle <file>` on the command line, or when it uploads to an avatar server, the exporter writes the
 avatar as **one binary file** instead of a folder of s&box assets. A game reads that file and builds the avatar in
-memory: no engine compiler, no file per mesh, material and texture. This page specifies version 1 of the format, as
-written by `Editor/BundleWriter.cs` and read by `Sbox/Code/Avatar/VrcAvatarBundle.cs`. A bundle of the test avatar
+memory: no engine compiler, no file per mesh, material and texture. This page specifies version 2 of the format, as
+written by `Editor/BundleWriter.cs` and read by `Sbox/Code/Avatar/VrcAvatarBundle.cs`, which still
+reads version 1 ([what changed](#version-1)). A bundle of the test avatar
 (180,235 vertices, 499 bones, 48 textures) is 81 MB.
 
 A bundle is **not encrypted**: it is the whole avatar, readable by anyone who has this page. Protecting it is the
@@ -33,7 +34,7 @@ section data
 | Offset | Type | Field |
 | --- | --- | --- |
 | 0 | 8 bytes | `VRBXAVTR` |
-| 8 | u16 | Format version: 1 |
+| 8 | u16 | Format version: 2 |
 | 10 | u16 | Number of sections |
 | 12 | u32 | 0 |
 
@@ -52,7 +53,20 @@ The exporter writes the five sections in the order above, all deflated. A tag ap
 ## INFO
 
 UTF-8 JSON: the avatar description, with the same fields as the `.vrcav` file ([File formats](file-formats.md)),
-except that there is no model path and that every bone and blend shape is named by its number (`b12`, `m37`).
+except that there is no model path and that every bone and blend shape is named by its number (`b12`, `m37`). A blend
+shape belongs to one mesh, as in Unity: two meshes with a `Smile` have two numbers.
+
+A bundle keeps what can change while the avatar is worn, which the description lists:
+
+| Field | Meaning |
+| --- | --- |
+| `Format` | 2 |
+| `Objects` | The objects that can be switched, parents first: `Parent` (another of the list, or -1) and `Active`, as the avatar loads. An object is there when it and all its parents are on |
+| `Renderers` | The avatar's meshes: `Object` (the one it is under, -1 when it is always there), `Enabled`, `Slots` (the material in each of its slots, -1 for none), `OwnMaterials` (its materials change: it must not share them with another mesh) |
+| `MorphDefaults` | The weight each blend shape starts at, 1 for full, in the order of their numbers |
+
+Only the blend shapes that something drives are in the bundle: the others are baked into the mesh at the weight they
+have. A mesh that is hidden and that nothing can show is left out.
 
 ## SKEL
 
@@ -99,7 +113,8 @@ underscores.
 ## GEOM
 
 The meshes are cut into **parts**. A part is drawn with one material and is skinned to at most 256 bones, because a
-model built in code by the engine takes one byte per bone index.
+model built in code by the engine takes one byte per bone index. Each slot of each mesh has parts of its own, so that
+a game can hide the mesh or give the slot another material.
 
 ```
 u16 part count
@@ -109,12 +124,16 @@ per part:
     u32  vertex count
     u32  index count (a multiple of 3)
     u16  morph count
-    u16  0
+    u16  mesh: a number in the description's Renderers
+    u16  the mesh's material slot
+    u16  flags: 1 vertex colours, 2 second texture coordinates
     u16 × palette size        the skeleton bone of each palette slot
     f32 × 3 × vertex count    positions
     f32 × 3 × vertex count    normals
     f32 × 4 × vertex count    tangents (w is the bitangent's sign)
     f32 × 2 × vertex count    texture coordinates (V down)
+    f32 × 2 × vertex count    second texture coordinates, with flag 2
+    u8  × 4 × vertex count    vertex colours as Unity stores them, with flag 1
     u8  × 4 × vertex count    palette slots
     u8  × 4 × vertex count    weights (they add up to 255)
     u32 × index count         triangles
@@ -129,6 +148,11 @@ per part:
 
 The arrays of a part come one after the other, not interleaved: all positions, then all normals, and so on. Morphs
 are sparse: only the vertices a blend shape moves are listed.
+
+### Version 1
+
+A part had no slot and no flags (the two fields are not there at all) and 0 in place of the mesh; parts of different
+meshes were joined when they shared a material. The description had none of the fields above.
 
 ## TEXS
 

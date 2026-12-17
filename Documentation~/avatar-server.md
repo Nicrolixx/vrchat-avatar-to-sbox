@@ -7,7 +7,7 @@ on your machine, and which requests the exporter makes, for who writes a server.
 
 The exporter does not come with a server, and what a server does with a bundle (who may download it, how it is
 protected) is the server's business. Checked on 2026-12-09 against one server on the same machine, through the
-command line; the window's Avatar server tab was compiled but its buttons were not clicked.
+command line. The window's page for servers is drawn by the tests, but its buttons were not pressed against a server.
 
 ## Before you upload
 
@@ -17,7 +17,7 @@ command line; the window's Avatar server tab was compiled but its buttons were n
 
 ## From the window
 
-Tools > VRChat to s&box > Export Avatar, tab **Avatar server**.
+Tools > VRChat to s&box > Export Avatar, then **Advanced** > "Export to" > **Avatar server**.
 
 1. **Server address.** `https://...`. Plain `http://` is only accepted for a server on your own machine
    (`http://localhost:8080`).
