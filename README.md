@@ -5,8 +5,8 @@ the other players see it, without knowing anything of s&box. A Unity window expo
 **BoxchatVR** takes it, lets you try it, and shares it on the Steam Workshop, **encrypted**, so that nobody can simply
 download it and wear it as theirs.
 
-**[Step-by-step guide](Documentation~/guide.md)** · **[Guide pas à pas en français](Documentation~/guide.fr.md)** ·
-**[How your avatar is protected](Documentation~/security.md)** ([en français](Documentation~/security.fr.md)) ·
+**[Step-by-step guide](Documentation~/guide.md)** · **[French version](Documentation~/guide.fr.md)** ·
+**[How your avatar is protected](Documentation~/security.md)** ([French version](Documentation~/security.fr.md)) ·
 **[Download](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)**
 
 ![An avatar exported with this package, worn in BoxchatVR](Documentation~/images/hero.png)
@@ -98,8 +98,8 @@ var rig = new VrcAvatarRig( VrcAvatarBody.From( definition ), bodyRenderer );   
 
 | Page | What you find there |
 | --- | --- |
-| [Step-by-step guide](Documentation~/guide.md) · [en français](Documentation~/guide.fr.md) | From Unity to the Workshop, with pictures |
-| [How your avatar is protected](Documentation~/security.md) · [en français](Documentation~/security.fr.md) | Encryption, keys, checks, and the limits |
+| [Step-by-step guide](Documentation~/guide.md) · [French version](Documentation~/guide.fr.md) | From Unity to the Workshop, with pictures |
+| [How your avatar is protected](Documentation~/security.md) · [French version](Documentation~/security.fr.md) | Encryption, keys, checks, and the limits |
 | [Getting started](Documentation~/getting-started.md) | The window, part by part, and the way into an s&box project |
 | [Troubleshooting](Documentation~/troubleshooting.md) | Symptoms, causes and fixes |
 | [Conversion reference](Documentation~/conversion-reference.md) | What each material and PhysBone property becomes |

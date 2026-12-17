@@ -4,7 +4,7 @@ What happens to your avatar from Unity to the other players' screens, what stops
 what nothing can stop. This describes BoxchatVR with the exporter's version 0.2.0. The code is open: the exporter here,
 the game's cryptography in its `VrcCrypto.cs`.
 
-*[Version française](security.fr.md)*
+*[French version](security.fr.md)*
 
 ## The short version
 

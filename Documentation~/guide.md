@@ -4,7 +4,7 @@ Everything a player does to take their VRChat avatar into **BoxchatVR**, the s&b
 it with the other players through the Steam Workshop. No s&box knowledge is needed. Allow about fifteen minutes the
 first time, and two to three minutes for the export itself.
 
-*[Version française](guide.fr.md)*
+*[French version](guide.fr.md)*
 
 ![The example avatar in BoxchatVR](images/hero.png)
 
