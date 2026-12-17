@@ -9,6 +9,10 @@ For people who make avatars and know nothing of s&box: the avatar goes straight 
 Checked with one real avatar (VRCFury, Poiyomi Toon, 543,000 triangles with its outfits) from the command line, and with
 a made-up one through the window, on Unity 2022.3.22f1 with VRChat SDK 3.10.5.
 
+The repository is now [VRChat avatar to S&box](https://github.com/Nicrolixx/vrchat-avatar-to-sbox) and the package id
+`com.nicrolixx.vrchat-avatar-to-sbox`. If you added 0.1.0 through the Package Manager, remove it before adding this
+version; a `.unitypackage` install is updated in place.
+
 ### The window
 
 - **Made anew.** The avatar of the open scene with its picture, what is exported, where it goes, and one button. In
