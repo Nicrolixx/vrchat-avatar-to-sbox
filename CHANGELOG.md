@@ -2,7 +2,7 @@
 
 All notable changes to the VRChat to s&box Avatar Exporter. Versions follow [semantic versioning](https://semver.org).
 
-## 0.2.0 - not released yet
+## 0.2.0 - 2026-12-17
 
 For people who make avatars and know nothing of s&box: the avatar goes straight into the game, with its menu.
 
