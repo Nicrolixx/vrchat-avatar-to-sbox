@@ -10,3 +10,8 @@ __pycache__/
 *.log
 Thumbs.db
 .DS_Store
+
+# The face bridge's builds: published as release assets
+FaceBridge~/**/bin/
+FaceBridge~/**/obj/
+FaceBridge~/dist/

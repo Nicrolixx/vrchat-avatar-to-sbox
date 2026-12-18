@@ -29,7 +29,7 @@ LISTING = {
 
 # The same files make the same .zip, whenever it is built
 DATE = (2020, 1, 1, 0, 0, 0)
-LEFT_OUT = {"Tools~", "Tests~", "Release~", "__pycache__"}
+LEFT_OUT = {"Tools~", "Tests~", "Release~", "FaceBridge~", "__pycache__"}
 
 
 def files():

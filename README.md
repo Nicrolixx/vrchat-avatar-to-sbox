@@ -7,6 +7,7 @@ download it and wear it as theirs.
 
 **[Step-by-step guide](Documentation~/guide.md)** · **[French version](Documentation~/guide.fr.md)** ·
 **[How your avatar is protected](Documentation~/security.md)** ([French version](Documentation~/security.fr.md)) ·
+**[Eye and face tracking](Documentation~/face-tracking.md)** ([French version](Documentation~/face-tracking.fr.md)) ·
 **[Download](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)**
 
 ![An avatar exported with this package, worn in BoxchatVR](Documentation~/images/hero.png)
@@ -25,6 +26,14 @@ download it and wear it as theirs.
 
 Nothing leaves your computer until you press Publish in the game, and nothing is published without that click. Only
 publish what you may share: the licence of an avatar or clothes you bought often says where they can go.
+
+## Eye and face tracking
+
+With [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking), your avatar looks where you look, blinks when
+you blink and, when it is set up for face tracking in VRChat, makes the faces you make, and the other players see it.
+Run the **BoxchatVR Face Bridge** (`BoxchatFaceBridge.exe`, in the Releases) next to VRCFaceTracking and the game: it
+hands VRCFaceTracking's values to the game, which can't receive them directly. Steps in
+[Eye and face tracking](Documentation~/face-tracking.md), source in [FaceBridge~](FaceBridge~/README.md).
 
 ## Your avatar stays yours
 
@@ -109,6 +118,7 @@ var rig = new VrcAvatarRig( VrcAvatarBody.From( definition ), bodyRenderer );   
 | [The s&box runtime](Documentation~/sbox-runtime.md) | The rig's API, a complete avatar system, performance |
 | [File formats](Documentation~/file-formats.md) and [the avatar bundle](Documentation~/bundle-format.md) | The exported files, field by field and byte by byte |
 | [Avatar servers](Documentation~/avatar-server.md) | Uploading to a server a group hosts |
+| [Eye and face tracking](Documentation~/face-tracking.md) · [French version](Documentation~/face-tracking.fr.md) | VRCFaceTracking in the game, with the Face Bridge |
 | [Development](Documentation~/development.md) | Repository layout, tests, building and releasing |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 
@@ -122,6 +132,8 @@ part of this repository: only the pictures are.
   2020-2026 lilxyzw). Their licences are reproduced in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 - VRCFury, NDMF and the VRChat SDK are not included and none of their code is copied: the exporter calls them, when
   they are installed, through the VRChat SDK's public build entry point.
+- The Face Bridge talks to [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking) in OSC and matches its
+  parameter names by the same rules; none of its code is copied or included.
 - BoxchatVR is a VR fork of Facepunch's Sandbox game mode (MIT), after chesiren's Sandbox VR.
 
 This project is not affiliated with VRChat, Facepunch, Poiyomi, lilxyzw or VRCFury.
