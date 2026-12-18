@@ -29,10 +29,12 @@ publish what you may share: the licence of an avatar or clothes you bought often
 
 ## Eye and face tracking
 
-With [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking), your avatar looks where you look, blinks when
-you blink and, when it is set up for face tracking in VRChat, makes the faces you make, and the other players see it.
-Run the **BoxchatVR Face Bridge** (`BoxchatFaceBridge.exe`, in the Releases) next to VRCFaceTracking and the game: it
-hands VRCFaceTracking's values to the game, which can't receive them directly. Steps in
+With eye or face tracking, your avatar looks where you look, blinks when you blink and, when it is set up for face
+tracking in VRChat, makes the faces you make, and the other players see it. Run the **BoxchatVR Face Bridge**
+(`BoxchatFaceBridge.exe`, in the Releases) next to the game: it hands the tracking to the game, which can't receive it
+directly. It takes it from [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking) (any headset or tracker it
+has a module for: Quest Pro, HTC Vive, Pico, Varjo...) or, without VRCFaceTracking, from Steam Link on a Quest Pro and
+from programs that send VRChat's own eye and face tracking OSC. Steps in
 [Eye and face tracking](Documentation~/face-tracking.md), source in [FaceBridge~](FaceBridge~/README.md).
 
 ## Your avatar stays yours
@@ -118,7 +120,7 @@ var rig = new VrcAvatarRig( VrcAvatarBody.From( definition ), bodyRenderer );   
 | [The s&box runtime](Documentation~/sbox-runtime.md) | The rig's API, a complete avatar system, performance |
 | [File formats](Documentation~/file-formats.md) and [the avatar bundle](Documentation~/bundle-format.md) | The exported files, field by field and byte by byte |
 | [Avatar servers](Documentation~/avatar-server.md) | Uploading to a server a group hosts |
-| [Eye and face tracking](Documentation~/face-tracking.md) · [French version](Documentation~/face-tracking.fr.md) | VRCFaceTracking in the game, with the Face Bridge |
+| [Eye and face tracking](Documentation~/face-tracking.md) · [French version](Documentation~/face-tracking.fr.md) | VRCFaceTracking, Steam Link and VRChat's tracking OSC in the game, with the Face Bridge; Quest Pro and HTC headsets |
 | [Development](Documentation~/development.md) | Repository layout, tests, building and releasing |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 
@@ -133,7 +135,9 @@ part of this repository: only the pictures are.
 - VRCFury, NDMF and the VRChat SDK are not included and none of their code is copied: the exporter calls them, when
   they are installed, through the VRChat SDK's public build entry point.
 - The Face Bridge talks to [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking) in OSC and matches its
-  parameter names by the same rules; none of its code is copied or included.
+  parameter names by the same rules. To work without it, it rewrites VRCFaceTracking's parameter formulas (Apache 2.0)
+  and the Steam Link mapping of [LinkFT](https://github.com/ykeara/LinkFT) (MIT, Copyright (c) 2023 ykeara); their
+  licences are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). None of their code is included.
 - BoxchatVR is a VR fork of Facepunch's Sandbox game mode (MIT), after chesiren's Sandbox VR.
 
 This project is not affiliated with VRChat, Facepunch, Poiyomi, lilxyzw or VRCFury.

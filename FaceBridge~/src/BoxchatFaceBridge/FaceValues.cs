@@ -55,8 +55,13 @@ public sealed class FaceValues
 	public void Set( string address, OscValue value )
 	{
 		if ( !address.StartsWith( Prefix, StringComparison.Ordinal ) || address.Length == Prefix.Length || address.Length > 200 ) return;
+		SetParameter( address[Prefix.Length..], value.Number, value.IsSwitch );
+	}
 
-		var name = address[Prefix.Length..];
+	/// <summary>Takes a value by its parameter name, without "/avatar/parameters/".</summary>
+	public void SetParameter( string name, float number, bool isSwitch )
+	{
+		var value = new OscValue( number, isSwitch );
 		lock ( _lock )
 		{
 			if ( !_entries.TryGetValue( name, out var entry ) )

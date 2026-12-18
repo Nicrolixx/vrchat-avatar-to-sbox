@@ -10,7 +10,7 @@
     <AssemblyName>BoxchatFaceBridge</AssemblyName>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <Product>BoxchatVR Face Bridge</Product>
     <Description>Hands VRCFaceTracking's eye and face tracking to BoxchatVR in s&amp;box.</Description>
   </PropertyGroup>
