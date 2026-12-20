@@ -26,7 +26,7 @@ closes Unity itself once the export is over.
 | `-avatarScene <path>` | in practice | The scene that holds the avatar, relative to the Unity project (`Assets/...`). Without it, the avatar is looked for in the scene Unity opens with |
 | `-avatarObject <name>` | yes | The name of the avatar's object in that scene: the one with the VRC Avatar Descriptor. When no object has that name, the error lists the avatars found |
 | `-avatarOut <folder>` | one of the four | The s&box project (the folder of its `.sbproj` file), or its `Assets` folder |
-| `-avatarGame <folder\|auto>` | one of the four | Leaves the bundle and its picture for an s&box game of this machine: its data folder or its `avatars/import` folder, or `auto` when only one game takes avatars. See [The game folder](game-folder.md) |
+| `-avatarGame <folder\|auto\|sandbox>` | one of the four | Leaves the bundle and its picture for an s&box game of this machine: its data folder or its `avatars/import` folder, or `auto` when only one game takes avatars. `sandbox` makes the lighter file of [the VRChat Avatars addon](sandbox-addon.md), for Facepunch's Sandbox. See [The game folder](game-folder.md) |
 | `-avatarBundle <file>` | one of the four | Writes one bundle file and nothing into an s&box project. The file is the whole avatar, readable: do not leave it around |
 | `-avatarServer <address>` | one of the four | Exports a bundle and uploads it to that avatar server, with the link made in the window or the token in the `VRCHAT_TO_SBOX_SERVER_TOKEN` environment variable |
 | `-avatarServerAvatar <number>` | no | With `-avatarServer`: the avatar to replace. Default: the one this avatar name was last uploaded as from this machine, else a new one. `new` forces a new avatar |

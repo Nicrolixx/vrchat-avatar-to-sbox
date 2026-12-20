@@ -250,7 +250,40 @@ public static class VrcAvatarBuilder
 		}
 	}
 
-	static bool HasFeature( VrcAvatarBundle.MaterialData material, string feature )
+	/// <summary>
+	/// Everything a material is set to, in the shader's own words, with what the avatar's animations changed. For who makes
+	/// the material elsewhere than here.
+	/// </summary>
+	internal static List<VrcAvatarBundle.Entry> Resolve( VrcAvatarBundle.MaterialData material, IReadOnlyDictionary<string, Vector4> changes, bool outline )
+	{
+		var old = IsOld( material );
+		var entries = new List<VrcAvatarBundle.Entry>();
+		if ( old ) Add( VrcAvatarBundle.EntryKind.Float, "g_flReplaceCap1", 1f );
+
+		foreach ( var entry in material.Entries )
+		{
+			if ( !SafeKey.IsMatch( entry.Key ) ) continue;
+
+			var resolved = entry;
+			resolved.Key = old ? NewName( entry.Key ) : entry.Key;
+			if ( entry.Kind != VrcAvatarBundle.EntryKind.Texture && changes.TryGetValue( entry.Key, out var changed ) ) resolved.Value = changed;
+			entries.Add( resolved );
+		}
+
+		if ( Blends( material ) && !Has( material, "F_WRITE_DEPTH" ) ) Add( VrcAvatarBundle.EntryKind.Feature, "F_WRITE_DEPTH", 0f );
+		if ( SkipsPrepass( material ) ) Add( VrcAvatarBundle.EntryKind.Feature, "F_SKIP_PREPASS", 1f );
+		if ( outline )
+		{
+			Add( VrcAvatarBundle.EntryKind.Bool, "g_bOutlinePass", 1f );
+			Add( VrcAvatarBundle.EntryKind.Feature, "F_RENDER_BACKFACES", 0f );
+		}
+
+		return entries;
+
+		void Add( VrcAvatarBundle.EntryKind kind, string key, float value ) => entries.Add( new VrcAvatarBundle.Entry { Kind = kind, Key = key, Value = new Vector4( value, 0f, 0f, 0f ), Texture = -1 } );
+	}
+
+	internal static bool HasFeature( VrcAvatarBundle.MaterialData material, string feature )
 	{
 		foreach ( var entry in material.Entries )
 		{

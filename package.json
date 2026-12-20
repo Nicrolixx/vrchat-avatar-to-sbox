@@ -1,7 +1,7 @@
 {
   "name": "com.nicrolixx.vrchat-avatar-to-sbox",
   "displayName": "VRChat avatar to S&box",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "unity": "2022.3",
   "description": "Brings a VRChat avatar to s&box: pick it, read what is checked, press Export, and it waits in your game. Converts the model, blend shapes, Poiyomi Toon, lilToon and Standard materials, PhysBones, constraints, contacts, visemes, the expression menu and its toggles. Runs VRCFury and the other VRChat build tools on a copy first: your avatar and your project's assets are not changed. Editor only.",
   "keywords": [

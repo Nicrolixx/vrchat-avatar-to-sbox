@@ -16,6 +16,7 @@ The repository root is the Unity package itself, so the Package Manager can inst
 | `Tools~/build_vpm.py` | Builds the `.zip` and the listing for the VRChat Creator Companion |
 | `Tests~/` | Tests of the window and the export, to copy into a throwaway project |
 | `FaceBridge~/` | The BoxchatVR Face Bridge, a .NET 10 program apart from the Unity package: see [its README](../FaceBridge~/README.md). Released on its own (`face-bridge-v<version>` tags, `BoxchatFaceBridge.exe` built by its `publish.ps1`), never in the `.unitypackage` or the VPM `.zip` |
+| `SandboxBaker~/` | The library Unity prepares avatars for that addon with (`Editor/SandboxBaker.dll.bytes`): the games' own code, from `Sbox/` and `Shared/`, with the few engine types it uses stood in for by `Engine/`. `sh SandboxBaker~/build.sh` builds it and puts it in place: **do it after any change to the files it is made of**. `human.txt` lists the bones of s&box's human body as the engine gives them |
 | `SandboxAddon~/` | The VRChat Avatars addon for Facepunch's Sandbox, apart from the Unity package: see [its README](../SandboxAddon~/README.md). Published on the s&box Workshop, never in the `.unitypackage` or the VPM `.zip` |
 | `*.meta` | Unity's asset ids. They are committed: a package installed from git is read-only, and Unity cannot create them there |
 
@@ -31,7 +32,8 @@ The exporter, file by file:
 | `AvatarStudio.cs`, `AvatarPicture.cs` | A still copy of the avatar in a scene of its own, and the pictures taken of it |
 | `ExportProgress.cs` | The steps, the progress bar with Cancel, and `ExportWorkspace`: what an export needs only while it runs |
 | `ReportText.cs` | The report in plain words |
-| `UpdateCheck.cs` | Looks once a day whether a newer version is in the listing |
+| `UpdateCheck.cs` | Looks once a day, when Unity starts or the window opens, whether a newer version is in the listing, and asks once for each version |
+| `Updater.cs` | Downloads that version's `.zip` and puts it in the place of this one: see [Updates](#updates) |
 | `BatchExport.cs` | The command line entry point |
 | `ExportSettings.cs` | The options, `MenuControl` and `ExportReport` |
 | `AvatarExporter.cs` | The export itself: runs the steps in order, installs the s&box files |
@@ -43,6 +45,7 @@ The exporter, file by file:
 | `AvatarData.cs`, `FaceData.cs`, `ConstraintData.cs`, `ContactData.cs`, `BoneSpace.cs` | The description: humanoid bone map, view point, PhysBones, face, constraints, contacts |
 | `ModelBuilder.cs` | Rebakes the meshes, builds the skeleton and the sparse blend shapes |
 | `BundleWriter.cs` | Writes a [bundle](bundle-format.md) |
+| `SandboxFile.cs` | Makes of a bundle the file of the VRChat Avatars addon, with the library of `SandboxBaker~/` |
 | `DmxWriter.cs`, `VmdlWriter.cs`, `Vmat.cs` | Write the `.dmx`, the `.vmdl` and the `.vmat` |
 | `MaterialProps.cs` | Reads a material's properties, locked Poiyomi materials included |
 | `MaterialConverter.cs`, `MaterialConversion*.cs` | Poiyomi, lilToon and generic materials to VRC Toon |
@@ -167,6 +170,34 @@ public: give it with `--author-email` if the Companion does not take the listing
 Not tried yet: the listing in the Companion itself. The `.zip` was unpacked into `Packages/` of a project with the
 VRChat SDK, and the tests above passed there.
 
+## Updates
+
+The exporter looks for the newest version by itself (`UpdateCheck.cs`) and replaces itself when the person presses the
+button (`Updater.cs`):
+
+1. It reads the listing from GitHub Pages or, when nothing answers there, the `index.json` of the repository's newest
+   release.
+2. It takes the highest version's `url`, which must be a `.zip` of this repository's releases, and its `zipSHA256`.
+   Without both there is no update.
+3. It downloads the `.zip`, compares its SHA-256, and unpacks it in memory. A path that would leave the folder, or a
+   package that is not this one in that version, is refused.
+4. It copies the installed files to `Library/VRChatToSbox.Update`, replaces them, and puts them back if anything fails.
+   `Packages/vpm-manifest.json` gets the new version.
+
+| Installed | What is replaced |
+| --- | --- |
+| In `Assets` (`.unitypackage`), wherever the folder was moved | `Editor`, `Sbox` and the files at the root. Someone's own files next to them stay, and the folders whose name ends with `~` are not brought in |
+| In `Packages` (Creator Companion) | The whole folder |
+| By a `file:` path, a git address, or with a `.git` folder | Nothing: the button opens the releases page |
+
+The hash protects against a damaged or swapped `.zip`, not against someone who can write to this repository: they could
+change the listing too.
+
+Tried on 2026-12-20 on Unity 2022.3.22f1 from a listing and a `.zip` on the disk, in both kinds of install, with .NET
+Framework and .NET Standard projects: the update itself, then a wrong hash, a cut `.zip`, paths out of the folder, a wrong
+version and a file held by another program, each of which left the old version as it was. Not tried: the download from
+GitHub, as no release has the listing yet.
+
 ## Releasing
 
 1. Update `version` in `package.json`, `AvatarExporter.Version` in `Editor/AvatarExporter.cs` and `CHANGELOG.md`.
@@ -174,10 +205,12 @@ VRChat SDK, and the tests above passed there.
    without.
 3. Commit, tag `v<version>`, push.
 4. Build the `.unitypackage`, and the `.zip` with the listing that is online.
-5. Make a GitHub release of that tag and attach the `.unitypackage` and the `.zip`. Their names must not change: the
-   listing points at them.
-6. Put the new `index.json` online, last, so that it never points at a file that is not there yet. The window also reads
-   it, once a day, to say that a newer version is out.
+5. Make a GitHub release of that tag, marked as the latest, and attach the `.unitypackage`, the `.zip` and the new
+   `index.json`. Their names must not change: the listing points at them, and the exporter reads the `index.json` of the
+   latest release when GitHub Pages does not answer. So a release of something else (the face bridge) must not be marked
+   as the latest.
+6. Put the new `index.json` online, last, so that it never points at a file that is not there yet. The exporter also
+   reads it, once a day, to offer the newer version.
 
 The listing is one file on GitHub Pages. The first time: make an empty branch named `gh-pages`, put `index.json` in it,
 and choose that branch in the repository's Settings > Pages. Afterwards, replace the file in that branch.

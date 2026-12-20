@@ -24,11 +24,16 @@ Pick **one** way:
 
 | Way | How |
 | --- | --- |
-| `.unitypackage` (easiest) | Download `VRChatAvatarToSbox-<version>.unitypackage` from the [Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases) page. In Unity: **Assets > Import Package > Custom Package**, pick the file, **Import**. To update later, import the newer file over the old one |
+| `.unitypackage` (easiest) | Download `VRChatAvatarToSbox-<version>.unitypackage` from the [Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases) page. In Unity: **Assets > Import Package > Custom Package**, pick the file, **Import**. |
 | VRChat Creator Companion | Once the listing is online: **Settings > Packages > Add Repository** with `https://nicrolixx.github.io/vrchat-avatar-to-sbox/index.json`, then add "VRChat avatar to S&box" to your project |
 | Unity Package Manager | **Window > Package Manager > + > Add package from disk**, then the `package.json` of a download of this repository |
 
 Check: a **Tools > VRChat to s&box** menu appears in Unity.
+
+**Updates.** Unity looks once a day whether a newer version is out, and offers to install it: press **Update now**. Nothing
+is installed without you. To look yourself, or to stop looking every day: **Tools > VRChat to s&box**. If you took the
+package from the disk with the Package Manager, download the newer one the same way. Version 0.2.0 cannot update itself:
+import the newer `.unitypackage` over it once.
 
 ## 2. Start BoxchatVR once
 

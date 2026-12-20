@@ -106,7 +106,8 @@ namespace VRChatToSbox
 
             try
             {
-                if ( report.Game != null ) GameFolder.SetPicture( report.Game, choices.Name, AvatarPicture.AsJpeg( png ) );
+                if ( report.Game is { IsSandbox: true } ) { /* The addon shows no pictures: it is only kept for the next export */ }
+                else if ( report.Game != null ) GameFolder.SetPicture( report.Game, choices.Name, AvatarPicture.AsJpeg( png ) );
                 else if ( report.Uploaded != null ) AvatarServer.SetPicture( server, report.Uploaded.id, AvatarPicture.AsJpeg( png ), "image/jpeg" );
                 else File.WriteAllBytes( Path.Combine( report.OutputFolder, AvatarPicture.FileName ), png );
 
@@ -130,8 +131,8 @@ namespace VRChatToSbox
                 var game = report.Game;
                 var open = GameFolder.IsSboxRunning();
                 return Ui.Card( null, Texts.Get( "next" ),
-                    Ui.Text( Texts.Get( open ? "next.game.open" : "next.game", game.Title ) ),
-                    Ui.Text( Texts.Get( "next.game.publish" ), "text dim" ),
+                    Ui.Text( Texts.Get( game.IsSandbox ? "next.sandbox" : open ? "next.game.open" : "next.game", game.Title ) ),
+                    Ui.Text( Texts.Get( game.IsSandbox ? "next.sandbox.server" : "next.game.publish" ), "text dim" ),
                     Ui.Box( "links",
                         open ? null : Ui.Button( Texts.Get( "next.start", game.Title ), () => GameFolder.Start( game ), "button primary" ),
                         ShowFolder() ) );

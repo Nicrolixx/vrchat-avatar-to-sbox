@@ -24,11 +24,16 @@ Choisissez **une** façon :
 
 | Façon | Comment |
 | --- | --- |
-| `.unitypackage` (la plus simple) | Téléchargez `VRChatAvatarToSbox-<version>.unitypackage` depuis la page [Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases). Dans Unity : **Assets > Import Package > Custom Package**, choisissez le fichier, **Import**. Pour mettre à jour, importez le nouveau fichier par-dessus |
+| `.unitypackage` (la plus simple) | Téléchargez `VRChatAvatarToSbox-<version>.unitypackage` depuis la page [Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases). Dans Unity : **Assets > Import Package > Custom Package**, choisissez le fichier, **Import**. |
 | VRChat Creator Companion | Quand la liste sera en ligne : **Settings > Packages > Add Repository** avec `https://nicrolixx.github.io/vrchat-avatar-to-sbox/index.json`, puis ajoutez « VRChat avatar to S&box » à votre projet |
 | Package Manager d'Unity | **Window > Package Manager > + > Add package from disk**, puis le `package.json` d'un téléchargement de ce dépôt |
 
 Vérification : un menu **Tools > VRChat to s&box** apparaît dans Unity.
+
+**Mises à jour.** Unity regarde une fois par jour si une version plus récente est sortie, et propose de l'installer : appuyez
+sur **Mettre à jour**. Rien n'est installé sans vous. Pour regarder vous-même, ou ne plus regarder chaque jour :
+**Tools > VRChat to s&box**. Si vous avez pris le paquet sur le disque avec le Package Manager, téléchargez le nouveau de
+la même façon. La version 0.2.0 ne se met pas à jour seule : importez une fois le nouveau `.unitypackage` par-dessus.
 
 ## 2. Lancer BoxchatVR une fois
 

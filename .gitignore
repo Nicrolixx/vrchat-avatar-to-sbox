@@ -23,3 +23,7 @@ SandboxAddon~/**/*.meta
 SandboxAddon~/.sbox/
 *.vrcsandbox
 *.vrcbundle
+
+# The library Unity prepares avatars for the Sandbox with: its build lands in Editor/SandboxBaker.dll.bytes
+SandboxBaker~/bin/
+SandboxBaker~/obj/

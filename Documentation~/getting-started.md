@@ -43,7 +43,7 @@ fixes it. Red must be solved first. Yellow and blue are for you to know: the exp
 | Simplified materials | Their shader is neither Poiyomi, lilToon nor Standard: colour, opacity and relief are kept |
 | A heavy avatar, a large download, too large for the game | Untick outfits, choose lighter textures |
 | The game was not found | Start it once, or choose its `avatars/import` folder |
-| A newer version of the exporter | Download it, or update it in the Creator Companion |
+| A newer version of the exporter | The button installs it. Unity looks for one once a day |
 
 **What is exported.** Three texture qualities, with the size to expect from each: light (1024 pixels at most), standard
 (2048), high (4096). The estimate was within 6 % on the test avatar; after a first export it is corrected by the real

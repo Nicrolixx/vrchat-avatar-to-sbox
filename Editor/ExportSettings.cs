@@ -172,7 +172,7 @@ namespace VRChatToSbox
         /// <summary>The bundle left for a game, which the game deletes once it has published it.</summary>
         public string OutputFile;
 
-        /// <summary>The bundle's size in bytes, 0 for an export into a project.</summary>
+        /// <summary>The size in bytes of the file that was made, 0 for an export into a project.</summary>
         public long Size;
 
         public int Meshes;

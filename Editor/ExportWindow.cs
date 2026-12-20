@@ -85,7 +85,8 @@ namespace VRChatToSbox
             EditorApplication.projectChanged += Outdate;
             EditorApplication.playModeStateChanged += OnPlayMode;
             EditorApplication.update += Watch;
-            UpdateCheck.Look( Outdate );
+            UpdateCheck.Changed += Outdate;
+            UpdateCheck.Look();
         }
 
         private void OnDisable()
@@ -94,6 +95,7 @@ namespace VRChatToSbox
             EditorApplication.projectChanged -= Outdate;
             EditorApplication.playModeStateChanged -= OnPlayMode;
             EditorApplication.update -= Watch;
+            UpdateCheck.Changed -= Outdate;
 
             CloseStudio();
             CloseReport();

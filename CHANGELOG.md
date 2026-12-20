@@ -2,6 +2,15 @@
 
 All notable changes to the VRChat to s&box Avatar Exporter. Versions follow [semantic versioning](https://semver.org).
 
+## 0.3.0 - Unreleased
+
+- **The normal Sandbox.** "Sandbox (VRChat Avatars addon)" is in the list of games: the avatar is made lighter and left
+  where the addon finds it, without BoxchatVR. `-avatarGame sandbox` does it from the command line. That file is **not**
+  encrypted and goes to the players of the server: see `Documentation~/sandbox-addon.md`.
+- **Updates by itself.** Unity looks once a day for a newer version, and one button installs it, in `Assets` as in `Packages`
+  (Creator Companion). The download is checked against the published hash, and the installed version comes back if
+  anything goes wrong. `Tools > VRChat to s&box > Look for updates` looks now; the entry below it stops the daily look.
+
 ## 0.2.0 - 2026-12-17
 
 For people who make avatars and know nothing of s&box: the avatar goes straight into the game, with its menu.

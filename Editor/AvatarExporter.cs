@@ -15,7 +15,7 @@ namespace VRChatToSbox
     public static class AvatarExporter
     {
         /// <summary>This package's version, the one of package.json.</summary>
-        public const string Version = "0.2.0";
+        public const string Version = "0.3.0";
 
         public const string AvatarExtension = ".vrcav";
 
@@ -96,7 +96,7 @@ namespace VRChatToSbox
             }
 
             var give = settings.Game != null;
-            if ( give && !Directory.Exists( settings.Game.ImportFolder ) ) report.Fail( "problem.no_game_folder", settings.Game.ImportFolder );
+            if ( give && !settings.Game.IsSandbox && !Directory.Exists( settings.Game.ImportFolder ) ) report.Fail( "problem.no_game_folder", settings.Game.ImportFolder );
 
             var bundle = upload || give || !string.IsNullOrEmpty( settings.BundlePath );
             if ( settings.Avatar == null ) report.Fail( "problem.no_avatar" );
@@ -169,8 +169,15 @@ namespace VRChatToSbox
 
             if ( settings.Game != null )
             {
-                var left = GameFolder.Give( settings.Game, settings.AvatarName, written, jpeg );
-                if ( settings.ShowInGame ) GameFolder.AskToShow( settings.Game, settings.AvatarName );
+                var given = written;
+                if ( settings.Game.IsSandbox )
+                {
+                    given = Path.Combine( workspace.Folder, "avatar" + SandboxFile.Extension );
+                    if ( !SandboxFile.Write( written, given, report ) ) return;
+                }
+
+                var left = GameFolder.Give( settings.Game, settings.AvatarName, given, jpeg );
+                if ( settings.ShowInGame && !settings.Game.IsSandbox ) GameFolder.AskToShow( settings.Game, settings.AvatarName );
                 report.Game = settings.Game;
                 report.OutputFolder = settings.Game.ImportFolder;
                 report.OutputFile = left;

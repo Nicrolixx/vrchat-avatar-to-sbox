@@ -358,7 +358,8 @@ namespace VRChatToSbox
             {
                 if ( games.Count > 1 ) into.Add( Ui.Choice( null, null, games.Select( g => g.Title ).ToList(), games.IndexOf( game ), i => PickGame( games[i] ) ) );
                 else into.Add( Ui.Text( game.Title, "text strong" ) );
-                into.Add( Ui.Text( Texts.Get( "game.what" ), "text dim" ) );
+                into.Add( Ui.Text( Texts.Get( game.IsSandbox ? "game.sandbox.what" : "game.what" ), "text dim" ) );
+                if ( game.IsSandbox ) into.Add( Ui.Text( Texts.Get( "game.sandbox.clear" ), "text dim" ) );
             }
 
             into.Add( Ui.Box( "links",

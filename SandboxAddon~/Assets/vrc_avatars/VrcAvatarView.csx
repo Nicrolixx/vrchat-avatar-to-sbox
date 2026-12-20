@@ -35,6 +35,11 @@ public sealed class VrcAvatarView : Component
 	// What swings: where its end is and was, and where the bone is now
 	Vector3[] _ends;
 	Vector3[] _before;
+
+	// The body's bone each hangs from: where it is now, and in the model at rest
+	Transform[] _holds;
+	Transform[] _roots;
+
 	Transform[] _places;
 	float _late;
 	bool _settled;
@@ -53,6 +58,8 @@ public sealed class VrcAvatarView : Component
 		_ends = new Vector3[avatar.SwingCount];
 		_before = new Vector3[avatar.SwingCount];
 		_places = new Transform[avatar.SwingCount];
+		_holds = new Transform[avatar.SwingCount];
+		_roots = new Transform[avatar.SwingCount];
 
 		_masks = avatar.GroupMasks;
 		foreach ( var mask in _masks ) _all |= mask;
@@ -257,7 +264,6 @@ public sealed class VrcAvatarView : Component
 		var steps = (int)(_late * 60f);
 		_late -= steps / 60f;
 
-		var own = model.Transform;
 		for ( var i = 0; i < count; i++ )
 		{
 			var parent = Avatar.SwingParent[i];
@@ -293,7 +299,11 @@ public sealed class VrcAvatarView : Component
 
 			var bent = Rotation.FromToRotation( arm / length, (_ends[i] - at).Normal ) * turn;
 			_places[i] = new Transform( at, bent, anchor.Scale );
-			model.SetBoneOverride( Avatar.SwingBone[i], own.ToLocal( _places[i] ) );
+
+			// The engine takes it about the body's bone it hangs from as the model was made, then moves both to the body's pose
+			_holds[i] = parent >= 0 ? _holds[parent] : anchor;
+			_roots[i] = parent >= 0 ? _roots[parent] : _renderer.Model.Bones.AllBones[Avatar.SwingAnchor[i]].LocalTransform;
+			model.SetBoneOverride( Avatar.SwingBone[i], _roots[i].ToWorld( _holds[i].ToLocal( _places[i] ) ) );
 		}
 
 		_settled = true;

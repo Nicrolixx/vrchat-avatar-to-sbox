@@ -76,7 +76,12 @@ namespace VRChatToSbox
             OfAvatar( now, Add );
             OfDestination( now, Add );
 
-            if ( UpdateCheck.Newer is string newer ) Add( CheckLevel.Note, "outdated", UpdateCheck.OpenPage, newer, UpdateCheck.Installed );
+            if ( UpdateCheck.Newer is string newer )
+            {
+                if ( Updater.Where().Kind == InstallKind.Other ) Add( CheckLevel.Note, "outdated_by_hand", UpdateCheck.OpenPage, newer, UpdateCheck.Installed );
+                else Add( CheckLevel.Note, "outdated", () => Updater.Start(), newer, UpdateCheck.Installed );
+            }
+
             return checks.OrderByDescending( c => c.Level ).ToList();
         }
 

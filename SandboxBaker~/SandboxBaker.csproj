@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Makes of an avatar's bundle what the "VRChat Avatars" addon wears in the normal Sandbox, inside Unity. The code that
+       does it is the game's own (../Sbox and Shared): Engine only stands in for the few engine types it uses. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <AssemblyName>VRChatToSbox.SandboxBaker</AssemblyName>
+    <LangVersion>14</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <PathMap>$(MSBuildProjectDirectory)=/</PathMap>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <!-- Fields of the engine's types that only the game fills -->
+    <NoWarn>CS0649;CS0169;CS0414;CS0067</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Engine/*.cs;Shared/*.cs;SandboxBaker.cs" />
+    <Compile Include="../Sbox/Code/Avatar/VrcAvatarBody.cs.txt;../Sbox/Code/Avatar/VrcAvatarBuilder.cs.txt;../Sbox/Code/Avatar/VrcAvatarBundle.cs.txt;../Sbox/Code/Avatar/VrcAvatarDefinition.cs.txt;../Sbox/Code/Avatar/VrcAvatarParameters.cs.txt;../Sbox/Code/Avatar/VrcAvatarState.cs.txt" />
+    <Compile Include="../Sbox/Code/Avatar/Body/VrcUnitySpace.cs.txt;../Sbox/Code/Avatar/Body/VrcBodyDefinitions.cs.txt" />
+    <Compile Include="../Sbox/Code/Avatar/Expressions/VrcAnimator*.cs.txt;../Sbox/Code/Avatar/Expressions/VrcBlendTrees.cs.txt" />
+    <EmbeddedResource Include="human.txt" LogicalName="human.txt" />
+  </ItemGroup>
+
+</Project>

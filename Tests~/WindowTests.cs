@@ -39,6 +39,10 @@ namespace VRChatToSbox.Tests
             File.WriteAllText( Path.Combine( Out, "tests.txt" ), "RUNNING\n" + log );
         }
 
+        // A newer version that is out must not stop the tests with its question
+        [InitializeOnLoadMethod]
+        private static void AskNothing() => UpdateCheck.Ask = ( title, text, yes, no, other ) => 1;
+
         public static void Run()
         {
             var strings = Kept.ToDictionary( k => k, k => EditorPrefs.HasKey( k ) ? EditorPrefs.GetString( k ) : null );
@@ -177,6 +181,15 @@ namespace VRChatToSbox.Tests
             log.AppendLine( "      " + ReportText.Full( report ).Replace( "\n", "\n      " ) );
             log.AppendLine( "      approximations: " + string.Join( " | ", ReportText.Approximations( report ).Select( a => a.Key + ": " + string.Join( ", ", a.Value ) ) ) );
 
+            // The lighter file of the Sandbox's addon, and what the window says of it. The real folder stays as it is
+            var light = Path.Combine( Out, "robin" + SandboxFile.Extension );
+            var about = new ExportReport();
+            Check( SandboxFile.Write( bundle, light, about ) && Encoding.ASCII.GetString( File.ReadAllBytes( light ), 0, 4 ) == "BVAS" && about.Size == new FileInfo( light ).Length, "the avatar is prepared for the Sandbox: " + string.Join( " | ", about.Errors.Concat( about.Infos ) ) );
+            File.WriteAllText( light, "not a bundle" );
+            Debug.unityLogger.logEnabled = false;
+            Check( !SandboxFile.Write( light, light, about ) && about.Errors.Count == 1, "what is no bundle is refused" );
+            Debug.unityLogger.logEnabled = true;
+
             // Another picture of the built avatar
             var view = Get<PictureView>( window, "resultView" );
             var was = File.ReadAllBytes( Path.Combine( Import, "robin.jpg" ) );
@@ -193,6 +206,26 @@ namespace VRChatToSbox.Tests
             choices.Picture = new PictureView();
             choices.Save( avatar );
             Check( choices.LastSize == new FileInfo( bundle ).Length, "the size is remembered" );
+
+            if ( GameFolder.Sandbox() is SboxGame sandbox )
+            {
+                EditorPrefs.SetString( "VRChatToSbox.Language", "fr" );
+                Call( window, "PickGame", sandbox );
+                Call( window, "Draw" );
+                yield return 80;
+                yield return Shoot( window, "sandbox-fr" );
+                Check( Export( window ).enabledSelf, "the avatar is ready for the Sandbox" );
+                EditorPrefs.SetString( "VRChatToSbox.Language", "en" );
+                typeof( ExportWindow ).GetField( "report", Any ).SetValue( window, report );
+                report.Game = sandbox; report.Studio = null;
+                Call( window, "Draw" );
+                yield return 20;
+                yield return Shoot( window, "sandbox-result-en" );
+                report.Game = GameFolder.Read( FakeGame );
+                Call( window, "PickGame", report.Game );
+                Call( window, "Draw" );
+                yield return 5;
+            }
 
             // ---------------------------------------------------------------------------------------- stopped in the middle
             var hash = Hash( bundle );
@@ -341,12 +374,72 @@ namespace VRChatToSbox.Tests
             foreach ( ExportStep step in Enum.GetValues( typeof( ExportStep ) ) ) Check( Texts.Find( "progress." + step ) != null, step + " has words" );
         }
 
+        // The download and the replacing were tried by hand, in both kinds of install: see Documentation~/development.md
+        private static void UpdateTests()
+        {
+            const string Zip = "https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases/download/v0.10.1/a.zip";
+            var listing = "{\"versions\":{\"0.2.0\":{\"version\":\"0.2.0\",\"url\":\"old\"},\"0.10.1\":{\"version\":\"0.10.1\",\"author\":{\"url\":\"https://github.com\"},\"url\":\"" + Zip + "\",\"zipSHA256\":\"" + new string( 'A', 64 ) + "\"}}}";
+            var release = UpdateCheck.LatestRelease( listing );
+            Check( release?.Version == "0.10.1" && release.Url == Zip && release.Sha256 == new string( 'a', 64 ), "the latest release of a listing" );
+            Check( UpdateCheck.LatestRelease( listing.Replace( "Nicrolixx", "someone" ) ) == null, "no update from another repository" );
+            Check( UpdateCheck.LatestRelease( listing.Replace( "zipSHA256", "sha" ) ) == null, "no update without its hash" );
+            Check( UpdateCheck.IsNewer( "0.10.1", "0.9.0" ) && !UpdateCheck.IsNewer( "0.9.0", "0.9.0" ) && !UpdateCheck.IsNewer( "", "0.9.0" ), "which version is newer" );
+
+            const string Manifest = "{\"dependencies\":{\"com.nicrolixx.vrchat-avatar-to-sbox\":{\"version\":\"0.2.0\"}},\"locked\":{\"a\":{\"version\":\"0.2.0\"},\"com.nicrolixx.vrchat-avatar-to-sbox\":{\"dependencies\":{\"a\":\"0.2.0\"},\"version\":\"0.2.0\"}}}";
+            Check( Updater.WithVersion( Manifest, "0.10.1" ) == "{\"dependencies\":{\"com.nicrolixx.vrchat-avatar-to-sbox\":{\"version\":\"0.10.1\"}},\"locked\":{\"a\":{\"version\":\"0.2.0\"},\"com.nicrolixx.vrchat-avatar-to-sbox\":{\"dependencies\":{\"a\":\"0.2.0\"},\"version\":\"0.10.1\"}}}", "the Creator Companion's list gets the version" );
+
+            // One empty file, stored, with the name asked for
+            byte[] OneFile( string name )
+            {
+                using ( var stream = new MemoryStream() )
+                using ( var w = new BinaryWriter( stream ) )
+                {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes( name );
+                    w.Write( 0x04034b50 );
+                    w.Write( new byte[22] );
+                    w.Write( (short)bytes.Length );
+                    w.Write( (short)0 );
+                    w.Write( bytes );
+                    var list = (int)stream.Length;
+                    w.Write( 0x02014b50 );
+                    w.Write( new byte[24] );
+                    w.Write( (short)bytes.Length );
+                    w.Write( new byte[16] );
+                    w.Write( bytes );
+                    w.Write( 0x06054b50 );
+                    w.Write( new byte[6] );
+                    w.Write( (short)1 );
+                    w.Write( (int)stream.Length - list );
+                    w.Write( list );
+                    w.Write( (short)0 );
+                    return stream.ToArray();
+                }
+            }
+
+            Check( Updater.Unpack( OneFile( "Editor/UI/a.txt" ) ).Single().Key == "Editor/UI/a.txt", "a file of a .zip" );
+            foreach ( var name in new[] { "../a.txt", "Editor/../../a.txt", "/a.txt", "C:/a.txt", "Editor\\..\\a.txt", "Editor/.. /a.txt" } )
+            {
+                var refused = false;
+                try
+                {
+                    Updater.Unpack( OneFile( name ) );
+                }
+                catch ( InvalidDataException )
+                {
+                    refused = true;
+                }
+
+                Check( refused, "a .zip cannot write " + name );
+            }
+        }
+
         private static void PlainTests()
         {
             Check( ReportText.MaterialName( "VRCFury Arm Belt Collar _ Acc Body _ Arm Belt" ) == "Arm Belt Collar", "a VRCFury material has its own name" );
             Check( ReportText.MaterialName( "Jacket" ) == "Jacket", "another keeps its name" );
             Check( UpdateCheck.Latest( "{\"packages\":{\"x\":{\"versions\":{\"0.2.0\":{\"version\":\"0.2.0\"},\"0.10.1\":{\"version\":\"0.10.1\"},\"1.0.0-beta\":{\"version\":\"1.0.0-beta\"}}}}}" ) == "0.10.1", "the latest version of a listing" );
             Check( UpdateCheck.Latest( "<html>" ) == null, "no version in a page that is no listing" );
+            UpdateTests();
             var settings = new ExportSettings();
             settings.ExcludedControls.Add( "Clothes" );
             Check( settings.IsExcluded( "Clothes/Jacket" ) && !settings.IsExcluded( "Clothes 2" ), "an excluded menu takes its entries along" );

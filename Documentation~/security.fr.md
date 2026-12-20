@@ -91,7 +91,7 @@ lisible n'est écrit sur leur disque** : ce que Steam y garde, c'est le fichier 
 | Un hôte qui fait tourner un jeu modifié | **En partie** : il pourrait se placer entre deux joueurs, qui n'ont pas d'autre moyen de connaître la clé de l'autre. Il y gagne peu : en tant que joueur, il vous voit de toute façon |
 | Retrouver quel joueur a fait fuiter une copie | **Non** sur le Workshop (tout le monde a le même fichier). Le serveur d'avatars, en option, marque chaque copie |
 
-**Le Sandbox normal, c'est différent.** Le fichier que BoxchatVR prépare pour [l'addon VRChat Avatars](sandbox-addon.fr.md)
+**Le Sandbox normal, c'est différent.** Le fichier que l'exporteur ou BoxchatVR prépare pour [l'addon VRChat Avatars](sandbox-addon.fr.md)
 n'est pas chiffré, et va aux joueurs du serveur. Il n'est créé que si vous le demandez.
 
 ## Ce que vous pouvez faire

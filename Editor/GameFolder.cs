@@ -24,6 +24,12 @@ namespace VRChatToSbox
 
         /// <summary>The largest avatar other players of the game download, in megabytes. 0 when its mark does not say.</summary>
         public int MaxMegabytes;
+
+        /// <summary>
+        /// It is Facepunch's own Sandbox: the "VRChat Avatars" addon wears there a lighter file (<see cref="SandboxFile"/>),
+        /// which is the avatar in the clear and goes to the players of the server.
+        /// </summary>
+        public bool IsSandbox;
     }
 
     /// <summary>
@@ -39,6 +45,9 @@ namespace VRChatToSbox
         private const string Mark = "game.json";
         private const string PublishRequest = "publish.json";
         private const string SteamNumber = "590830";
+
+        // Where the scripts of an addon read and write when Facepunch's Sandbox runs
+        private const string SandboxFolder = "facepunch/sandbox/avatars";
 
         // A mark's ident ends up in a link: nothing else than the two names s&box gives
         private static readonly Regex IdentPattern = new Regex( "^[a-z0-9_-]{1,64}\\.[a-z0-9_-]{1,64}$", RegexOptions.IgnoreCase );
@@ -58,7 +67,10 @@ namespace VRChatToSbox
             public string file;
         }
 
-        /// <summary>The games found in the Steam libraries of this machine.</summary>
+        /// <summary>
+        /// The games found in the Steam libraries of this machine. Facepunch's Sandbox comes last: it is there as soon as
+        /// s&amp;box is, whether its player uses the addon or not.
+        /// </summary>
         public static List<SboxGame> Find()
         {
             var games = new List<SboxGame>();
@@ -77,7 +89,32 @@ namespace VRChatToSbox
                 }
             }
 
-            return games.OrderBy( g => g.Title, StringComparer.OrdinalIgnoreCase ).ToList();
+            games = games.OrderBy( g => g.Title, StringComparer.OrdinalIgnoreCase ).ToList();
+            if ( Sandbox() is SboxGame sandbox ) games.Add( sandbox );
+            return games;
+        }
+
+        /// <summary>Facepunch's Sandbox, with the folder the addon looks in. Null when s&amp;box is not installed.</summary>
+        public static SboxGame Sandbox()
+        {
+            foreach ( var library in Libraries() )
+            {
+                var sbox = Path.Combine( library, "steamapps", "common", "sbox" );
+                if ( Directory.Exists( sbox ) ) return Sandbox( sbox );
+            }
+
+            return null;
+        }
+
+        internal static SboxGame Sandbox( string sbox )
+        {
+            return new SboxGame
+            {
+                Title = "Sandbox (VRChat Avatars addon)",
+                ImportFolder = Path.GetFullPath( Path.Combine( sbox, "data", SandboxFolder ) ),
+                Ident = "facepunch.sandbox",
+                IsSandbox = true,
+            };
         }
 
         /// <summary>
@@ -121,15 +158,15 @@ namespace VRChatToSbox
         /// </summary>
         public static string Give( SboxGame game, string name, string bundle, byte[] picture )
         {
-            var target = Path.Combine( game.ImportFolder, name + ".vrcbundle" );
-            var jpeg = Path.Combine( game.ImportFolder, name + ".jpg" );
+            var target = Path.Combine( game.ImportFolder, name + ( game.IsSandbox ? SandboxFile.Extension : ".vrcbundle" ) );
             var part = target + ".part";
 
             try
             {
+                Directory.CreateDirectory( game.ImportFolder );
                 File.Copy( bundle, part, true );
                 if ( File.Exists( target ) ) File.Delete( target );
-                SetPicture( game, name, picture );
+                if ( !game.IsSandbox ) SetPicture( game, name, picture );
                 File.Move( part, target );
                 return target;
             }

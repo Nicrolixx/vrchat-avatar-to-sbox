@@ -133,8 +133,9 @@ namespace VRChatToSbox
             SboxGame game = null;
             if ( !string.IsNullOrEmpty( gameFolder ) )
             {
-                var games = gameFolder == "auto" ? GameFolder.Find() : null;
-                game = games == null ? GameFolder.Read( gameFolder ) : games.Count == 1 ? games[0] : null;
+                // The normal Sandbox has to be asked for: it takes another file than the games do
+                var games = gameFolder == "auto" ? GameFolder.Find().Where( g => !g.IsSandbox ).ToList() : null;
+                game = gameFolder == "sandbox" ? GameFolder.Sandbox() : games == null ? GameFolder.Read( gameFolder ) : games.Count == 1 ? games[0] : null;
                 if ( game == null )
                 {
                     report.Error( games != null && games.Count > 1

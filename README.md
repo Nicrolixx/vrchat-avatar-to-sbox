@@ -41,7 +41,7 @@ from programs that send VRChat's own eye and face tracking OSC. Steps in
 ## In the normal Sandbox
 
 With the **VRChat Avatars** addon, players can wear a lighter version of their avatar in Facepunch's own Sandbox, on any
-server whose host enabled it. BoxchatVR prepares the file. Unlike on the Workshop, it is not encrypted there:
+server whose host enabled it. The Unity window prepares it in the same click, without BoxchatVR. Unlike on the Workshop, it is not encrypted there:
 [Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md). The addon's source is in
 [SandboxAddon~](SandboxAddon~/README.md).
 
@@ -75,14 +75,14 @@ The details, property by property: [Conversion reference](Documentation~/convers
 You need the Unity project of your avatar and s&box with BoxchatVR. Pick **one** of these:
 
 - **`.unitypackage`.** Download it from the [Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)
-  page, then in Unity: Assets > Import Package > Custom Package. To update, import the newer file over the old one.
+  page, then in Unity: Assets > Import Package > Custom Package.
 - **VRChat Creator Companion.** Once the listing is online, add
   `https://nicrolixx.github.io/vrchat-avatar-to-sbox/index.json` under Settings > Packages > Add Repository,
   then add "VRChat avatar to S&box" to your project. A copy installed from the `.unitypackage` is taken away.
 - **Unity's Package Manager.** Window > Package Manager > + > Add package from disk, with the `package.json` of a
   download of this repository.
 
-The window speaks English and French.
+The window speaks English and French. Unity looks once a day for a newer version and offers to install it.
 
 ## Good to know
 
