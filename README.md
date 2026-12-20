@@ -7,6 +7,7 @@ download it and wear it as theirs.
 
 **[Step-by-step guide](Documentation~/guide.md)** · **[French version](Documentation~/guide.fr.md)** ·
 **[How your avatar is protected](Documentation~/security.md)** ([French version](Documentation~/security.fr.md)) ·
+**[Play without a headset](Documentation~/play-without-a-headset.md)** ([French version](Documentation~/play-without-a-headset.fr.md)) ·
 **[Eye and face tracking](Documentation~/face-tracking.md)** ([French version](Documentation~/face-tracking.fr.md)) ·
 **[Download](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)**
 
@@ -110,6 +111,7 @@ var rig = new VrcAvatarRig( VrcAvatarBody.From( definition ), bodyRenderer );   
 | Page | What you find there |
 | --- | --- |
 | [Step-by-step guide](Documentation~/guide.md) · [French version](Documentation~/guide.fr.md) | From Unity to the Workshop, with pictures |
+| [Wear your avatar without a headset](Documentation~/play-without-a-headset.md) · [French version](Documentation~/play-without-a-headset.fr.md) | BoxchatVR on a screen: the keys, the menus, playing with others |
 | [How your avatar is protected](Documentation~/security.md) · [French version](Documentation~/security.fr.md) | Encryption, keys, checks, and the limits |
 | [Getting started](Documentation~/getting-started.md) | The window, part by part, and the way into an s&box project |
 | [Troubleshooting](Documentation~/troubleshooting.md) | Symptoms, causes and fixes |

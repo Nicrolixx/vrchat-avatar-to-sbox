@@ -13,7 +13,7 @@ d'heure la première fois, et deux à trois minutes pour l'export lui-même.
 - **Le projet Unity de votre avatar**, dans l'état où vous l'envoyez sur VRChat : Unity 2022.3 avec le VRChat Avatars
   SDK, et ce que l'avatar utilise (VRCFury, Poiyomi Toon, lilToon...). Rien d'autre à y installer.
 - **s&box** sur Steam, et le jeu **BoxchatVR** (cherchez-le dans la liste des jeux de s&box). Un casque VR est
-  facultatif : le jeu se joue aussi sur écran.
+  facultatif : le jeu se joue aussi sur écran, voir [Porter votre avatar sans casque](play-without-a-headset.fr.md).
 - **Le droit de partager l'avatar.** Un avatar que vous avez fait est à vous. Un avatar ou des vêtements achetés ont une
   licence : beaucoup interdisent de les mettre en ligne ailleurs, chiffrés ou non. Lisez-la avant de publier.
 - Environ trois fois la taille de l'avatar de libre sur le disque pendant l'export. La fenêtre le vérifie.
