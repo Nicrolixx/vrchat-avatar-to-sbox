@@ -1,7 +1,7 @@
 {
   "Title": "VRChat Avatars",
   "Type": "addon",
-  "Org": "local",
+  "Org": "nicrolixx",
   "OrgTitle": null,
   "Ident": "vrchat_avatars",
   "Schema": 1,
@@ -17,6 +17,7 @@
   },
   "Metadata": {
     "StartupScene": "scenes/testing_scene.scene",
-    "ParentPackage": "facepunch.sandbox"
+    "ParentPackage": "facepunch.sandbox",
+    "WorkshopId": 3859809368
   }
 }

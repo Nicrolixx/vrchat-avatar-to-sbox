@@ -1,6 +1,6 @@
 # Wear your avatar in the normal Sandbox
 
-How to wear your VRChat avatar in Facepunch's own Sandbox, on servers that have the **VRChat Avatars** addon.
+How to wear your VRChat avatar in Facepunch's own Sandbox, on servers that have the **[VRChat Avatars](https://steamcommunity.com/sharedfiles/filedetails/?id=3859809368)** addon.
 The Unity window prepares the avatar; no other game is needed. [Version française](sandbox-addon.fr.md).
 
 ## For players

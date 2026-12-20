@@ -1,6 +1,6 @@
 # Porter son avatar dans le Sandbox normal
 
-Comment porter votre avatar VRChat dans le Sandbox de Facepunch, sur les serveurs qui ont l'addon **VRChat Avatars**.
+Comment porter votre avatar VRChat dans le Sandbox de Facepunch, sur les serveurs qui ont l'addon **[VRChat Avatars](https://steamcommunity.com/sharedfiles/filedetails/?id=3859809368)**.
 La fenêtre Unity prépare l'avatar ; aucun autre jeu n'est nécessaire. [English version](sandbox-addon.md).
 
 ## Pour les joueurs

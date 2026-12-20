@@ -40,7 +40,7 @@ from programs that send VRChat's own eye and face tracking OSC. Steps in
 
 ## In the normal Sandbox
 
-With the **VRChat Avatars** addon, players can wear a lighter version of their avatar in Facepunch's own Sandbox, on any
+With the **[VRChat Avatars](https://steamcommunity.com/sharedfiles/filedetails/?id=3859809368)** addon, players can wear a lighter version of their avatar in Facepunch's own Sandbox, on any
 server whose host enabled it. The Unity window prepares it in the same click, without BoxchatVR. Unlike on the Workshop, it is not encrypted there:
 [Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md). The addon's source is in
 [SandboxAddon~](SandboxAddon~/README.md).
