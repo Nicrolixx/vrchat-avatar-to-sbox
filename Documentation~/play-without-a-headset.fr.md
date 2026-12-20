@@ -85,10 +85,9 @@ lourd.
 ## Questions
 
 **Puis-je utiliser mon avatar dans le Sandbox normal, ou dans un autre jeu s&box ?**
-Non. Votre avatar marche dans BoxchatVR, qui a les objets, les outils et la construction de Sandbox. Un addon pour le
-Sandbox normal ne peut contenir que des scripts, et nos essais ont montré qu'ils sont trop lents pour animer un avatar
-VRChat complet. Un autre jeu peut accepter ces avatars si son développeur l'ajoute :
-[le moteur d'avatar pour s&box](sbox-runtime.md) (en anglais).
+Dans le Sandbox normal, oui, en version allégée et sur les serveurs qui ont l'addon **VRChat Avatars** :
+[Porter son avatar dans le Sandbox normal](sandbox-addon.fr.md). Un autre jeu peut accepter ces avatars si son
+développeur l'ajoute : [le moteur d'avatar pour s&box](sbox-runtime.md) (en anglais).
 
 **Personne ne voit mon avatar.**
 Vérifiez qu'il est publié et que vous avez appuyé sur **Porter**, pas seulement sur **Essayer**. Sur Steam, l'objet doit

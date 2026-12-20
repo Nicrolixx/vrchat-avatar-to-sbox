@@ -15,3 +15,11 @@ Thumbs.db
 FaceBridge~/**/bin/
 FaceBridge~/**/obj/
 FaceBridge~/dist/
+
+# The Sandbox addon's compiled files, and avatars prepared for it: never committed
+SandboxAddon~/**/*_c
+SandboxAddon~/**/*_d
+SandboxAddon~/**/*.meta
+SandboxAddon~/.sbox/
+*.vrcsandbox
+*.vrcbundle

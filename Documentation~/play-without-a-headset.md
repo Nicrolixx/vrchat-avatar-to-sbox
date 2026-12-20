@@ -83,9 +83,9 @@ shows once their game has downloaded it, which can take a while for a large one.
 ## Questions
 
 **Can I use my avatar in the regular Sandbox, or in another s&box game?**
-No. Your avatar works in BoxchatVR, which has Sandbox's props, tools and building. An addon for the regular Sandbox
-can only contain scripts, and our tests showed they are too slow to move a full VRChat avatar. Another game can take
-these avatars if its developer adds support: [the s&box runtime](sbox-runtime.md).
+In the regular Sandbox, yes, in a lighter version and on servers that have the **VRChat Avatars** addon:
+[Wear your avatar in the normal Sandbox](sandbox-addon.md). Another game can take these avatars if its developer adds
+support: [the s&box runtime](sbox-runtime.md).
 
 **Nobody sees my avatar.**
 Check that it is published and that you pressed **Wear**, not only **Try it**. On Steam, the item must be **Unlisted** or

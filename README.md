@@ -38,6 +38,13 @@ has a module for: Quest Pro, HTC Vive, Pico, Varjo...) or, without VRCFaceTracki
 from programs that send VRChat's own eye and face tracking OSC. Steps in
 [Eye and face tracking](Documentation~/face-tracking.md), source in [FaceBridge~](FaceBridge~/README.md).
 
+## In the normal Sandbox
+
+With the **VRChat Avatars** addon, players can wear a lighter version of their avatar in Facepunch's own Sandbox, on any
+server whose host enabled it. BoxchatVR prepares the file. Unlike on the Workshop, it is not encrypted there:
+[Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md). The addon's source is in
+[SandboxAddon~](SandboxAddon~/README.md).
+
 ## Your avatar stays yours
 
 - The file on the Steam Workshop is encrypted (ChaCha20 with HMAC-SHA256). Its key is **never** in the item.
@@ -112,6 +119,7 @@ var rig = new VrcAvatarRig( VrcAvatarBody.From( definition ), bodyRenderer );   
 | --- | --- |
 | [Step-by-step guide](Documentation~/guide.md) · [French version](Documentation~/guide.fr.md) | From Unity to the Workshop, with pictures |
 | [Wear your avatar without a headset](Documentation~/play-without-a-headset.md) · [French version](Documentation~/play-without-a-headset.fr.md) | BoxchatVR on a screen: the keys, the menus, playing with others |
+| [Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md) · [French version](Documentation~/sandbox-addon.fr.md) | The addon for Facepunch's Sandbox: for players and for hosts |
 | [How your avatar is protected](Documentation~/security.md) · [French version](Documentation~/security.fr.md) | Encryption, keys, checks, and the limits |
 | [Getting started](Documentation~/getting-started.md) | The window, part by part, and the way into an s&box project |
 | [Troubleshooting](Documentation~/troubleshooting.md) | Symptoms, causes and fixes |

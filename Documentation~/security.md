@@ -86,6 +86,9 @@ what Steam keeps there is the encrypted file.
 | A host running a modified game | **Partly**: it could put itself between two players, since they have no other way to know each other's key. It gains little: as a player, it sees you anyway |
 | Tracing a leaked copy back to a player | **No** on the Workshop (everyone gets the same file). The optional avatar server marks each copy |
 
+**The normal Sandbox is another matter.** The file BoxchatVR prepares for [the VRChat Avatars addon](sandbox-addon.md) is
+not encrypted, and goes to the players of the server. It is only made when you ask for it.
+
 ## What you can do
 
 - **Publish only what you may share.** The licence of what you bought decides, not the encryption.

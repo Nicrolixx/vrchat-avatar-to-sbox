@@ -16,6 +16,7 @@ The repository root is the Unity package itself, so the Package Manager can inst
 | `Tools~/build_vpm.py` | Builds the `.zip` and the listing for the VRChat Creator Companion |
 | `Tests~/` | Tests of the window and the export, to copy into a throwaway project |
 | `FaceBridge~/` | The BoxchatVR Face Bridge, a .NET 10 program apart from the Unity package: see [its README](../FaceBridge~/README.md). Released on its own (`face-bridge-v<version>` tags, `BoxchatFaceBridge.exe` built by its `publish.ps1`), never in the `.unitypackage` or the VPM `.zip` |
+| `SandboxAddon~/` | The VRChat Avatars addon for Facepunch's Sandbox, apart from the Unity package: see [its README](../SandboxAddon~/README.md). Published on the s&box Workshop, never in the `.unitypackage` or the VPM `.zip` |
 | `*.meta` | Unity's asset ids. They are committed: a package installed from git is read-only, and Unity cannot create them there |
 
 The exporter, file by file:
