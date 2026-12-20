@@ -1,5 +1,9 @@
 # How your avatar is protected
 
+> **The separate BoxchatVR game is no longer online.** Since 20 December 2026, BoxchatVR is an addon for Facepunch's
+> Sandbox: see [Wear your avatar in the normal Sandbox](sandbox-addon.md). This page describes the old game, for
+> those who still have it.
+
 What happens to your avatar from Unity to the other players' screens, what stops someone from taking it, and, honestly,
 what nothing can stop. This describes BoxchatVR with the exporter's version 0.2.0. The code is open: the exporter here,
 the game's cryptography in its `VrcCrypto.cs`.
@@ -86,7 +90,7 @@ what Steam keeps there is the encrypted file.
 | A host running a modified game | **Partly**: it could put itself between two players, since they have no other way to know each other's key. It gains little: as a player, it sees you anyway |
 | Tracing a leaked copy back to a player | **No** on the Workshop (everyone gets the same file). The optional avatar server marks each copy |
 
-**The normal Sandbox is another matter.** The file the exporter or BoxchatVR prepares for [the VRChat Avatars addon](sandbox-addon.md) is
+**The normal Sandbox is another matter.** The file the exporter prepares for [the BoxchatVR addon](sandbox-addon.md) is
 not encrypted, and goes to the players of the server. It is only made when you ask for it.
 
 ## What you can do

@@ -1,19 +1,38 @@
 # VRChat avatar to S&box
 
-Wear your VRChat avatar in [s&box](https://sbox.game), with its outfits, its menu, its PhysBones and its face, and let
-the other players see it, without knowing anything of s&box. A Unity window exports the avatar in one click; the game
-**BoxchatVR** takes it, lets you try it, and shares it on the Steam Workshop, **encrypted**, so that nobody can simply
-download it and wear it as theirs.
+Wear your VRChat avatar in [s&box](https://sbox.game), in Facepunch's own **Sandbox**, and let the other players see it,
+without knowing anything of s&box. A Unity window exports the avatar in one click, and the **[BoxchatVR](https://steamcommunity.com/sharedfiles/filedetails/?id=3857956365)** addon
+puts it on you, on any server whose host enabled it.
+
+**[Wear your avatar in Sandbox](Documentation~/sandbox-addon.md)** ([French version](Documentation~/sandbox-addon.fr.md)) ·
+**[Download](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases/latest)**
+
+## How it goes
+
+| | |
+| --- | --- |
+| **1. Install** | Import the `.unitypackage` from the [latest release](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases/latest) into your avatar's Unity project (Unity 2022.3 with the VRChat Avatars SDK, as for an upload) |
+| **2. Export** | In Unity, **Tools > VRChat to s&box > Export Avatar**. Choose **Sandbox (VRChat Avatars addon)**, press **Export** |
+| **3. Wear** | In Sandbox, on a server with the addon, open the inspect menu, then **VRChat Avatar**, and pick yours |
+
+**That file is not encrypted**: the players of the server receive your avatar, made lighter. Only use an avatar you may
+share that way. The licence of an avatar or clothes you bought often says where they can go.
+
+## The old BoxchatVR game
+
+Until 20 December 2026, BoxchatVR was a game of its own, with full-body VR, face tracking, and avatars encrypted on the
+Workshop. **It is no longer online**: its Workshop page is now the addon. What follows, up to "Your avatar stays yours",
+describes that game, for those who still have it and for developers.
 
 **[Step-by-step guide](Documentation~/guide.md)** · **[French version](Documentation~/guide.fr.md)** ·
 **[How your avatar is protected](Documentation~/security.md)** ([French version](Documentation~/security.fr.md)) ·
 **[Play without a headset](Documentation~/play-without-a-headset.md)** ([French version](Documentation~/play-without-a-headset.fr.md)) ·
 **[Eye and face tracking](Documentation~/face-tracking.md)** ([French version](Documentation~/face-tracking.fr.md)) ·
-**[Download](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)**
+[Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)
 
 ![An avatar exported with this package, worn in BoxchatVR](Documentation~/images/hero.png)
 
-## How it goes
+### How it went
 
 | | |
 | --- | --- |
@@ -28,7 +47,7 @@ download it and wear it as theirs.
 Nothing leaves your computer until you press Publish in the game, and nothing is published without that click. Only
 publish what you may share: the licence of an avatar or clothes you bought often says where they can go.
 
-## Eye and face tracking
+### Eye and face tracking
 
 With eye or face tracking, your avatar looks where you look, blinks when you blink and, when it is set up for face
 tracking in VRChat, makes the faces you make, and the other players see it. Run the **BoxchatVR Face Bridge**
@@ -38,14 +57,7 @@ has a module for: Quest Pro, HTC Vive, Pico, Varjo...) or, without VRCFaceTracki
 from programs that send VRChat's own eye and face tracking OSC. Steps in
 [Eye and face tracking](Documentation~/face-tracking.md), source in [FaceBridge~](FaceBridge~/README.md).
 
-## In the normal Sandbox
-
-With the **[VRChat Avatars](https://steamcommunity.com/sharedfiles/filedetails/?id=3859809368)** addon, players can wear a lighter version of their avatar in Facepunch's own Sandbox, on any
-server whose host enabled it. The Unity window prepares it in the same click, without BoxchatVR. Unlike on the Workshop, it is not encrypted there:
-[Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md). The addon's source is in
-[SandboxAddon~](SandboxAddon~/README.md).
-
-## Your avatar stays yours
+### Your avatar stays yours
 
 - The file on the Steam Workshop is encrypted (ChaCha20 with HMAC-SHA256). Its key is **never** in the item.
 - Your game gives the key only to the players in your game, sealed for each one (X25519), while you wear the avatar.
@@ -72,7 +84,7 @@ The details, property by property: [Conversion reference](Documentation~/convers
 
 ## Install
 
-You need the Unity project of your avatar and s&box with BoxchatVR. Pick **one** of these:
+You need the Unity project of your avatar and s&box. Pick **one** of these:
 
 - **`.unitypackage`.** Download it from the [Releases](https://github.com/Nicrolixx/vrchat-avatar-to-sbox/releases)
   page, then in Unity: Assets > Import Package > Custom Package.
@@ -119,7 +131,7 @@ var rig = new VrcAvatarRig( VrcAvatarBody.From( definition ), bodyRenderer );   
 | --- | --- |
 | [Step-by-step guide](Documentation~/guide.md) · [French version](Documentation~/guide.fr.md) | From Unity to the Workshop, with pictures |
 | [Wear your avatar without a headset](Documentation~/play-without-a-headset.md) · [French version](Documentation~/play-without-a-headset.fr.md) | BoxchatVR on a screen: the keys, the menus, playing with others |
-| [Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md) · [French version](Documentation~/sandbox-addon.fr.md) | The addon for Facepunch's Sandbox: for players and for hosts |
+| [Wear your avatar in the normal Sandbox](Documentation~/sandbox-addon.md) · [French version](Documentation~/sandbox-addon.fr.md) | The BoxchatVR addon: for players and for hosts |
 | [How your avatar is protected](Documentation~/security.md) · [French version](Documentation~/security.fr.md) | Encryption, keys, checks, and the limits |
 | [Getting started](Documentation~/getting-started.md) | The window, part by part, and the way into an s&box project |
 | [Troubleshooting](Documentation~/troubleshooting.md) | Symptoms, causes and fixes |

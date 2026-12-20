@@ -1,5 +1,9 @@
 # Comment votre avatar est protégé
 
+> **Le jeu BoxchatVR séparé n'est plus en ligne.** Depuis le 20 décembre 2026, BoxchatVR est un addon du Sandbox de
+> Facepunch : voir [Porter son avatar dans le Sandbox normal](sandbox-addon.fr.md). Cette page décrit l'ancien jeu,
+> pour ceux qui l'ont encore.
+
 Ce qui arrive à votre avatar, d'Unity jusqu'à l'écran des autres joueurs, ce qui empêche qu'on vous le prenne et,
 honnêtement, ce que rien ne peut empêcher. Cette page décrit BoxchatVR avec la version 0.2.0 de l'exporteur. Le code
 est ouvert : l'exporteur ici, la cryptographie du jeu dans son `VrcCrypto.cs`.
@@ -91,7 +95,7 @@ lisible n'est écrit sur leur disque** : ce que Steam y garde, c'est le fichier 
 | Un hôte qui fait tourner un jeu modifié | **En partie** : il pourrait se placer entre deux joueurs, qui n'ont pas d'autre moyen de connaître la clé de l'autre. Il y gagne peu : en tant que joueur, il vous voit de toute façon |
 | Retrouver quel joueur a fait fuiter une copie | **Non** sur le Workshop (tout le monde a le même fichier). Le serveur d'avatars, en option, marque chaque copie |
 
-**Le Sandbox normal, c'est différent.** Le fichier que l'exporteur ou BoxchatVR prépare pour [l'addon VRChat Avatars](sandbox-addon.fr.md)
+**Le Sandbox normal, c'est différent.** Le fichier que l'exporteur prépare pour [l'addon BoxchatVR](sandbox-addon.fr.md)
 n'est pas chiffré, et va aux joueurs du serveur. Il n'est créé que si vous le demandez.
 
 ## Ce que vous pouvez faire

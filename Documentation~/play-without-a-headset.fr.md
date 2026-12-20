@@ -1,5 +1,9 @@
 # Porter votre avatar VRChat sans casque VR
 
+> **Le jeu BoxchatVR séparé n'est plus en ligne.** Depuis le 20 décembre 2026, BoxchatVR est un addon du Sandbox de
+> Facepunch : voir [Porter son avatar dans le Sandbox normal](sandbox-addon.fr.md). Cette page décrit l'ancien jeu,
+> pour ceux qui l'ont encore.
+
 **BoxchatVR**, c'est le Sandbox de s&box avec les avatars VRChat. Malgré son nom, il n'a pas besoin d'un casque : lancé
 normalement, il se joue sur votre écran, au clavier et à la souris. Vous gardez votre avatar avec ses tenues, son menu
 et ses PhysBones, et vous êtes dans les mêmes parties que les joueurs en VR.
@@ -85,7 +89,7 @@ lourd.
 ## Questions
 
 **Puis-je utiliser mon avatar dans le Sandbox normal, ou dans un autre jeu s&box ?**
-Dans le Sandbox normal, oui, en version allégée et sur les serveurs qui ont l'addon **VRChat Avatars** :
+Dans le Sandbox normal, oui, en version allégée et sur les serveurs qui ont l'addon **BoxchatVR** :
 [Porter son avatar dans le Sandbox normal](sandbox-addon.fr.md). Un autre jeu peut accepter ces avatars si son
 développeur l'ajoute : [le moteur d'avatar pour s&box](sbox-runtime.md) (en anglais).
 

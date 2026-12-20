@@ -473,7 +473,7 @@ public sealed class VrcAvatars : GameObjectSystem, IMenuBarEvent
 			row.StaysOpen = false;
 		}
 
-		if ( files.Count == 0 ) AddText( menu, "No avatar yet: prepare yours in BoxchatVR, then put the file in data/facepunch/sandbox/avatars" );
+		if ( files.Count == 0 ) AddText( menu, "No avatar yet: export yours from Unity with the free tool linked on this addon's Workshop page, for \"Sandbox\"" );
 
 		VrcAvatarWearer own;
 		if ( _ownFile.Length > 0 && _wearers.TryGetValue( Me(), out own ) )

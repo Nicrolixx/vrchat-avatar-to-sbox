@@ -1,5 +1,9 @@
 # BoxchatVR Face Bridge
 
+> **The separate BoxchatVR game is no longer online.** Since 20 December 2026, BoxchatVR is an addon for Facepunch's
+> Sandbox: see [Wear your avatar in the normal Sandbox](../Documentation~/sandbox-addon.md). This page describes the old game, for
+> those who still have it.
+
 Eye and face tracking for BoxchatVR, the s&box game, from
 [VRCFaceTracking](https://github.com/benaclejames/VRCFaceTracking), from Steam Link (Meta Quest Pro) or from any program
 that sends VRChat's own eye and face tracking OSC. They all send OSC over UDP, as to VRChat, and an s&box game can't open

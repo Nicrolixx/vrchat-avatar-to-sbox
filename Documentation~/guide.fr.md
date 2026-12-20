@@ -1,5 +1,9 @@
 # De VRChat à s&box, pas à pas
 
+> **Le jeu BoxchatVR séparé n'est plus en ligne.** Depuis le 20 décembre 2026, BoxchatVR est un addon du Sandbox de
+> Facepunch : voir [Porter son avatar dans le Sandbox normal](sandbox-addon.fr.md). Cette page décrit l'ancien jeu,
+> pour ceux qui l'ont encore.
+
 Tout ce qu'un joueur fait pour emmener son avatar VRChat dans **BoxchatVR**, le jeu s&box où on le porte, et pour le
 partager avec les autres joueurs par le Steam Workshop. Aucune connaissance de s&box n'est nécessaire. Comptez un quart
 d'heure la première fois, et deux à trois minutes pour l'export lui-même.

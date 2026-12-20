@@ -192,7 +192,7 @@ public sealed class VrcAvatarModel
 	void Open()
 	{
 		if ( _file == null || _file.Length < 16 || BitConverter.ToInt32( _file, 0 ) != Magic ) throw new Exception( "This is not an avatar prepared for Sandbox." );
-		if ( BitConverter.ToInt32( _file, 4 ) != Version ) throw new Exception( "This avatar was prepared for another version of the addon: update it, or prepare the avatar again in BoxchatVR." );
+		if ( BitConverter.ToInt32( _file, 4 ) != Version ) throw new Exception( "This avatar was prepared for another version of the addon: update it, or export the avatar again from Unity." );
 
 		var packed = new MemoryStream( _file );
 		packed.Position = 8;

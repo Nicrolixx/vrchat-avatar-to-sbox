@@ -1,7 +1,7 @@
-# VRChat Avatars, the addon for the normal Sandbox
+# BoxchatVR, the addon for the normal Sandbox
 
 Lets players wear their VRChat avatar in Facepunch's own **Sandbox**, on any server that has this addon. The host
-enables it; the players who join get it by themselves. How to use it, as a player or as a host:
+enables it ([BoxchatVR on the Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3857956365)); the players who join get it by themselves. How to use it, as a player or as a host:
 [Wear your avatar in the normal Sandbox](../Documentation~/sandbox-addon.md).
 
 ## Layout

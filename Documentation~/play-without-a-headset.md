@@ -1,5 +1,9 @@
 # Wear your VRChat avatar without a VR headset
 
+> **The separate BoxchatVR game is no longer online.** Since 20 December 2026, BoxchatVR is an addon for Facepunch's
+> Sandbox: see [Wear your avatar in the normal Sandbox](sandbox-addon.md). This page describes the old game, for
+> those who still have it.
+
 **BoxchatVR** is s&box's Sandbox with VRChat avatars. Despite its name, it does not need a headset: started normally, it
 plays on your screen with a keyboard and a mouse. You keep your avatar with its outfits, its menu and its PhysBones,
 and you share the same games as the players in VR.
@@ -83,7 +87,7 @@ shows once their game has downloaded it, which can take a while for a large one.
 ## Questions
 
 **Can I use my avatar in the regular Sandbox, or in another s&box game?**
-In the regular Sandbox, yes, in a lighter version and on servers that have the **VRChat Avatars** addon:
+In the regular Sandbox, yes, in a lighter version and on servers that have the **BoxchatVR** addon:
 [Wear your avatar in the normal Sandbox](sandbox-addon.md). Another game can take these avatars if its developer adds
 support: [the s&box runtime](sbox-runtime.md).
 

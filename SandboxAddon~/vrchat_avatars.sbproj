@@ -1,5 +1,5 @@
 {
-  "Title": "VRChat Avatars",
+  "Title": "BoxchatVR",
   "Type": "addon",
   "Org": "nicrolixx",
   "OrgTitle": null,
@@ -18,6 +18,6 @@
   "Metadata": {
     "StartupScene": "scenes/testing_scene.scene",
     "ParentPackage": "facepunch.sandbox",
-    "WorkshopId": 3859809368
+    "WorkshopId": 3857956365
   }
 }

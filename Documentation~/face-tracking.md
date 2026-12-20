@@ -1,5 +1,9 @@
 # Eye and face tracking
 
+> **The separate BoxchatVR game is no longer online.** Since 20 December 2026, BoxchatVR is an addon for Facepunch's
+> Sandbox: see [Wear your avatar in the normal Sandbox](sandbox-addon.md). This page describes the old game, for
+> those who still have it.
+
 With eye or face tracking (a headset that tracks the eyes, a face tracker, a webcam module...), your avatar in
 **BoxchatVR** looks where you look, blinks when you blink and, on an avatar made for it, makes the faces you make. The
 other players see it too. A small program hands the tracking to the game: the **BoxchatVR Face Bridge**. It takes it

@@ -1,5 +1,9 @@
 # From VRChat to s&box, step by step
 
+> **The separate BoxchatVR game is no longer online.** Since 20 December 2026, BoxchatVR is an addon for Facepunch's
+> Sandbox: see [Wear your avatar in the normal Sandbox](sandbox-addon.md). This page describes the old game, for
+> those who still have it.
+
 Everything a player does to take their VRChat avatar into **BoxchatVR**, the s&box game where you wear it, and to share
 it with the other players through the Steam Workshop. No s&box knowledge is needed. Allow about fifteen minutes the
 first time, and two to three minutes for the export itself.

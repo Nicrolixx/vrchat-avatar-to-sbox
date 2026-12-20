@@ -1,5 +1,9 @@
 # Suivi des yeux et du visage
 
+> **Le jeu BoxchatVR séparé n'est plus en ligne.** Depuis le 20 décembre 2026, BoxchatVR est un addon du Sandbox de
+> Facepunch : voir [Porter son avatar dans le Sandbox normal](sandbox-addon.fr.md). Cette page décrit l'ancien jeu,
+> pour ceux qui l'ont encore.
+
 Avec le suivi des yeux ou du visage (un casque qui suit les yeux, un capteur de visage, un module webcam...), ton avatar
 dans **BoxchatVR** regarde où tu regardes, cligne quand tu clignes et, sur un avatar prévu pour, fait les grimaces que
 tu fais. Les autres joueurs le voient aussi. Un petit programme transmet le suivi au jeu : le **BoxchatVR Face Bridge**.
